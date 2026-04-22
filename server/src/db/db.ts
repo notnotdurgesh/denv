@@ -5,7 +5,7 @@ import logger from "../utils/logger";
 const pool = new Pool({
   connectionString:
     process.env.DATABASE_URL ||
-    "postgresql://postgres:postgres@localhost:5432/synkrypt",
+    `postgresql://${process.env.DB_USER || process.env.POSTGRES_USER || 'synkrypt'}:${process.env.DB_PASSWORD || process.env.POSTGRES_PASSWORD || 'REDACTED_DB_PASSWORD'}@${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || '5432'}/${process.env.DB_NAME || process.env.POSTGRES_DB || 'synkrypt'}`,
 });
 
 export const query = async (text: string, params?: any[]) => {

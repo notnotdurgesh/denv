@@ -4,6 +4,12 @@ import pool, { logAudit } from '../db/db';
 import { decryptMasterKey } from './projectController';
 import { notifyRestrictedAccess } from '../utils/notifier';
 import logger from '../utils/logger';
+import {
+  getCachedSecretRows,
+  setCachedSecretRows,
+  invalidateSecretCache,
+  type CachedSecretRow,
+} from '../utils/secretCache';
 
 // ── AES-256-GCM helpers ─────────────────────────────────────────────────────
 
@@ -86,7 +92,59 @@ async function getProjectWithAccess(projectId: string, userId: string, role: str
 
   return row;
 }
+function sortSecretRows(rows: CachedSecretRow[]) {
+  return rows.slice().sort((a, b) => {
+    if (a.user_id === null && b.user_id !== null) return -1;
+    if (a.user_id !== null && b.user_id === null) return 1;
+    return a.key.localeCompare(b.key, undefined, { sensitivity: 'base' });
+  });
+}
 
+function applyQueryFilters(rows: CachedSecretRow[], prefix?: string, search?: string) {
+  const normalizedPrefix = typeof prefix === 'string' ? prefix.trim().toLowerCase() : '';
+  const normalizedSearch = typeof search === 'string' ? search.trim().toLowerCase() : '';
+
+  return rows.filter((row) => {
+    if (normalizedPrefix && !row.key.toLowerCase().startsWith(normalizedPrefix)) {
+      return false;
+    }
+    if (normalizedSearch && !row.key.toLowerCase().includes(normalizedSearch)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function paginateRows<T>(rows: T[], limit?: number, offset = 0) {
+  if (limit === undefined) return rows.slice(offset);
+  return rows.slice(offset, offset + limit);
+}
+
+async function loadSecretsForEnvironment(projectId: string, environment: string) {
+  const cached = await getCachedSecretRows(projectId, environment);
+  if (cached) {
+    return sortSecretRows(cached);
+  }
+
+  const result = await pool.query(
+    `SELECT id, project_id, user_id, type, key, encrypted_value, metadata, can_view, created_by, created_at, updated_at
+     FROM secrets
+     WHERE project_id = $1 AND environment = $2`,
+    [projectId, environment],
+  );
+
+  const rows = result.rows as CachedSecretRow[];
+  await setCachedSecretRows(projectId, environment, rows);
+  return sortSecretRows(rows);
+}
+
+function getAccessibleRows(rows: CachedSecretRow[], userId: string) {
+  return rows.filter((row) => row.user_id === null || row.user_id === userId);
+}
+
+function getVisibleRows(rows: CachedSecretRow[]) {
+  return rows.filter((row) => row.can_view === true);
+}
 // ── Endpoints ────────────────────────────────────────────────────────────────
 
 // GET /projects/:projectId/secrets?env=dev
@@ -102,32 +160,14 @@ export const listSecrets = async (req: any, res: Response) => {
     const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, env);
     if (!project) return res.status(403).json({ error: 'Access denied.' });
 
-    const queryParams: any[] = [projectId, env, req.user.id];
-    const extraFilters = buildSecretQueryFilters(req, queryParams);
-
-    const queryParts = [
-      `SELECT id, user_id, type, key, encrypted_value, metadata, can_view, created_by, created_at, updated_at`,
-      `FROM secrets`,
-      `WHERE project_id = $1 AND environment = $2`,
-      `AND (user_id IS NULL OR user_id = $3)`,
-      extraFilters,
-      `ORDER BY key ASC`,
-    ];
-    if (limitValue !== undefined) {
-      queryParts.push(`LIMIT $${queryParams.length + 1}`);
-      queryParams.push(Math.min(limitValue, 2000));
-      queryParts.push(`OFFSET $${queryParams.length + 1}`);
-      queryParams.push(offset);
-    } else if (offset > 0) {
-      queryParts.push(`OFFSET $${queryParams.length + 1}`);
-      queryParams.push(offset);
-    }
-
-    const result = await pool.query(queryParts.join('\n'), queryParams);
+    const allRows = await loadSecretsForEnvironment(projectId, env);
+    const accessibleRows = getAccessibleRows(allRows, req.user.id);
+    const filteredRows = applyQueryFilters(accessibleRows, req.query.prefix, req.query.search);
+    const pagedRows = paginateRows(filteredRows, limitValue, offset);
 
     const masterKey = decryptMasterKey(project.master_key);
 
-    const secrets = result.rows.map(row => ({
+    const secrets = pagedRows.map((row) => ({
       id: row.id,
       key: row.key,
       type: row.type,
@@ -180,6 +220,7 @@ export const upsertSecret = async (req: any, res: Response) => {
     );
 
     logAudit(req.user.id, projectId, 'secret_write', { key, env: environment, type: type || 'env', personal: !!userId });
+    await invalidateSecretCache(projectId, environment);
     logger.info({ userId: req.user.id, projectId, key, env: environment }, 'Secret upserted successfully');
     
     res.json({ secret: result.rows[0] });
@@ -206,6 +247,7 @@ export const updateSecretVisibility = async (req: any, res: Response) => {
     
     const secret = result.rows[0];
     logAudit(req.user.id, projectId, 'secret_visibility_change', { key: secret.key, env: secret.environment, can_view });
+    await invalidateSecretCache(projectId, secret.environment);
     logger.info({ userId: req.user.id, secretId, can_view }, 'Secret visibility updated');
     
     res.json({ success: true });
@@ -235,6 +277,7 @@ export const deleteSecret = async (req: any, res: Response) => {
     
     const secret = result.rows[0];
     logAudit(req.user.id, projectId, 'secret_delete', { key: secret.key, env: secret.environment });
+    await invalidateSecretCache(projectId, secret.environment);
     logger.info({ userId: req.user.id, secretId, key: secret.key }, 'Secret deleted');
     
     res.json({ success: true });
@@ -257,39 +300,22 @@ export const pullSecrets = async (req: any, res: Response) => {
     const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, env);
     if (!project) return res.status(403).json({ error: 'Access denied.' });
 
-    const queryParams: any[] = [projectId, env, req.user.id];
-    const extraFilters = buildSecretQueryFilters(req, queryParams);
-
-    const queryParts = [
-      `SELECT user_id, key, encrypted_value, can_view FROM secrets`,
-      `WHERE project_id = $1 AND environment = $2`,
-      `AND (user_id IS NULL OR user_id = $3)`,
-      `AND can_view = TRUE`,
-      extraFilters,
-      `ORDER BY user_id ASC NULLS FIRST, key ASC`,
-    ];
-    if (limitValue !== undefined) {
-      queryParts.push(`LIMIT $${queryParams.length + 1}`);
-      queryParams.push(Math.min(limitValue, 2000));
-      queryParts.push(`OFFSET $${queryParams.length + 1}`);
-      queryParams.push(offset);
-    } else if (offset > 0) {
-      queryParts.push(`OFFSET $${queryParams.length + 1}`);
-      queryParams.push(offset);
-    }
-
-    const result = await pool.query(queryParts.join('\n'), queryParams);
+    const allRows = await loadSecretsForEnvironment(projectId, env);
+    const accessibleRows = getAccessibleRows(allRows, req.user.id);
+    const visibleRows = getVisibleRows(accessibleRows);
+    const filteredRows = applyQueryFilters(visibleRows, req.query.prefix, req.query.search);
+    const pagedRows = paginateRows(filteredRows, limitValue, offset);
 
     const masterKey = decryptMasterKey(project.master_key);
     const secrets: Record<string, string> = {};
-    for (const row of result.rows) {
+    for (const row of pagedRows) {
       secrets[row.key] = decrypt(row.encrypted_value, masterKey);
     }
 
     logAudit(req.user.id, projectId, 'secret_read', { env, method: 'pull' });
-    logger.info({ userId: req.user.id, projectId, env, limit: limitValue, offset, count: result.rows.length }, 'Secrets pulled (CLI/env)');
+    logger.info({ userId: req.user.id, projectId, env, limit: limitValue, offset, count: pagedRows.length }, 'Secrets pulled (CLI/env)');
     
-    res.json({ secrets, limit: limitValue, offset, count: result.rows.length });
+    res.json({ secrets, limit: limitValue, offset, count: pagedRows.length });
   } catch (err: any) {
     logger.error({ err: err.message, projectId, env }, 'Pull secrets failed');
     res.status(500).json({ error: 'Internal server error.' });
@@ -309,33 +335,16 @@ export const runSecrets = async (req: any, res: Response) => {
     const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, env);
     if (!project) return res.status(403).json({ error: 'Access denied.' });
 
-    const queryParams: any[] = [projectId, env, req.user.id];
-    const extraFilters = buildSecretQueryFilters(req, queryParams);
-
-    const queryParts = [
-      `SELECT user_id, key, encrypted_value, can_view FROM secrets`,
-      `WHERE project_id = $1 AND environment = $2`,
-      `AND (user_id IS NULL OR user_id = $3)`,
-      extraFilters,
-      `ORDER BY user_id ASC NULLS FIRST, key ASC`,
-    ];
-    if (limitValue !== undefined) {
-      queryParts.push(`LIMIT $${queryParams.length + 1}`);
-      queryParams.push(Math.min(limitValue, 2000));
-      queryParts.push(`OFFSET $${queryParams.length + 1}`);
-      queryParams.push(offset);
-    } else if (offset > 0) {
-      queryParts.push(`OFFSET $${queryParams.length + 1}`);
-      queryParams.push(offset);
-    }
-
-    const result = await pool.query(queryParts.join('\n'), queryParams);
+    const allRows = await loadSecretsForEnvironment(projectId, env);
+    const accessibleRows = getAccessibleRows(allRows, req.user.id);
+    const filteredRows = applyQueryFilters(accessibleRows, req.query.prefix, req.query.search);
+    const pagedRows = paginateRows(filteredRows, limitValue, offset);
 
     const masterKey = decryptMasterKey(project.master_key);
     const secrets: Record<string, string> = {};
     const restrictedValues: string[] = [];
 
-    for (const row of result.rows) {
+    for (const row of pagedRows) {
       const val = decrypt(row.encrypted_value, masterKey);
       secrets[row.key] = val;
       if (row.can_view === false) {
@@ -345,9 +354,9 @@ export const runSecrets = async (req: any, res: Response) => {
     }
 
     logAudit(req.user.id, projectId, 'secret_read', { env, method: 'run' });
-    logger.info({ userId: req.user.id, projectId, env, limit: limitValue, offset, count: result.rows.length, restrictedCount: restrictedValues.length }, 'Secrets run (CLI injection)');
+    logger.info({ userId: req.user.id, projectId, env, limit: limitValue, offset, count: pagedRows.length, restrictedCount: restrictedValues.length }, 'Secrets run (CLI injection)');
     
-    res.json({ secrets, restrictedValues, limit: limitValue, offset, count: result.rows.length });
+    res.json({ secrets, restrictedValues, limit: limitValue, offset, count: pagedRows.length });
   } catch (err: any) {
     logger.error({ err: err.message, projectId, env }, 'Run secrets failed');
     res.status(500).json({ error: 'Internal server error.' });
@@ -359,32 +368,40 @@ export const syncSecrets = async (req: any, res: Response) => {
   const { projectId } = req.params;
   const { fromEnv, toEnv } = req.body;
 
+  if (!fromEnv || !toEnv) {
+    return res.status(400).json({ error: 'fromEnv and toEnv are required.' });
+  }
+  if (fromEnv === toEnv) {
+    return res.status(400).json({ error: 'fromEnv and toEnv must be different.' });
+  }
+
   try {
     const fromProj = await getProjectWithAccess(projectId, req.user.id, req.user.role, fromEnv);
     const toProj = await getProjectWithAccess(projectId, req.user.id, req.user.role, toEnv);
     if (!fromProj || !toProj) return res.status(403).json({ error: 'Access denied to one or both environments.' });
 
-    const secretsResult = await pool.query(
-      'SELECT type, key, encrypted_value, metadata, can_view FROM secrets WHERE project_id = $1 AND environment = $2 AND user_id IS NULL',
-      [projectId, fromEnv]
+    const result = await pool.query(
+      `WITH source AS (
+         SELECT project_id, user_id, $2 AS environment, type, key, encrypted_value, metadata, can_view, $3 AS created_by
+         FROM secrets
+         WHERE project_id = $1 AND environment = $4 AND user_id IS NULL
+       )
+       INSERT INTO secrets (project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by)
+       SELECT project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by
+       FROM source
+       ON CONFLICT (project_id, environment, key, user_id) DO UPDATE SET
+         encrypted_value = EXCLUDED.encrypted_value,
+         metadata = EXCLUDED.metadata,
+         can_view = EXCLUDED.can_view,
+         updated_at = now()`,
+      [projectId, toEnv, req.user.id, fromEnv]
     );
 
-    for (const s of secretsResult.rows) {
-      await pool.query(
-        `INSERT INTO secrets (project_id, environment, type, key, encrypted_value, metadata, can_view, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (project_id, environment, key, user_id) DO UPDATE SET
-           encrypted_value = EXCLUDED.encrypted_value,
-           metadata = EXCLUDED.metadata,
-           can_view = EXCLUDED.can_view`,
-        [projectId, toEnv, s.type, s.key, s.encrypted_value, s.metadata, s.can_view, req.user.id]
-      );
-    }
-
-    logAudit(req.user.id, projectId, 'secret_sync', { from: fromEnv, to: toEnv, count: secretsResult.rowCount });
-    logger.info({ userId: req.user.id, projectId, from: fromEnv, to: toEnv, count: secretsResult.rowCount }, 'Secrets synced across environments');
+    await invalidateSecretCache(projectId, [fromEnv, toEnv]);
+    logAudit(req.user.id, projectId, 'secret_sync', { from: fromEnv, to: toEnv, count: result.rowCount });
+    logger.info({ userId: req.user.id, projectId, from: fromEnv, to: toEnv, count: result.rowCount }, 'Secrets synced across environments');
     
-    res.json({ success: true, count: secretsResult.rowCount });
+    res.json({ success: true, count: result.rowCount });
   } catch (err: any) {
     logger.error({ err: err.message, projectId, from: fromEnv, to: toEnv }, 'Secret sync failed');
     res.status(500).json({ error: 'Internal server error.' });
@@ -394,7 +411,7 @@ export const syncSecrets = async (req: any, res: Response) => {
 // POST /projects/:projectId/secrets/bulk
 export const bulkUpsertSecrets = async (req: any, res: Response) => {
   const { projectId } = req.params;
-  const { environment, secrets, isPersonal } = req.body; 
+  const { environment, secrets, isPersonal } = req.body;
   if (!environment || !secrets || !Array.isArray(secrets)) return res.status(400).json({ error: 'Invalid payload.' });
 
   const client = await pool.connect();
@@ -405,27 +422,67 @@ export const bulkUpsertSecrets = async (req: any, res: Response) => {
     const masterKey = decryptMasterKey(project.master_key);
     const userId = isPersonal ? req.user.id : null;
 
-    logger.info({ userId: req.user.id, projectId, env: environment, count: secrets.length }, 'Bulk upsert started');
+    const normalizedSecrets = secrets
+      .filter((s: any) => s && typeof s.key === 'string' && s.key.trim().length > 0 && s.value !== undefined)
+      .map((s: any) => ({
+        key: s.key.trim(),
+        value: s.value,
+        type: typeof s.type === 'string' && s.type.length ? s.type : 'env',
+        metadata: s.metadata || {},
+        can_view: s.can_view ?? true,
+      }));
+
+    if (!normalizedSecrets.length) {
+      return res.status(400).json({ error: 'No valid secrets provided for bulk upsert.' });
+    }
+
+    logger.info({ userId: req.user.id, projectId, env: environment, count: normalizedSecrets.length }, 'Bulk upsert started');
 
     await client.query('BEGIN');
-    for (const s of secrets) {
-      if (!s.key || s.value === undefined) continue;
-      const encrypted_value = encrypt(String(s.value), masterKey);
-      await client.query(
-        `INSERT INTO secrets (project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (project_id, environment, key, user_id) DO UPDATE SET
-           encrypted_value = EXCLUDED.encrypted_value,
-           can_view = EXCLUDED.can_view,
-           updated_at = now()`,
-        [projectId, userId, environment, s.type || 'env', s.key, JSON.stringify(encrypted_value), s.metadata || {}, s.can_view ?? true, req.user.id]
-      );
+    const chunkSize = Number(process.env.BULK_UPSERT_CHUNK_SIZE) || 100;
+    let processedCount = 0;
+
+    for (let offset = 0; offset < normalizedSecrets.length; offset += chunkSize) {
+      const chunk = normalizedSecrets.slice(offset, offset + chunkSize);
+      const values: any[] = [];
+      const placeholders: string[] = [];
+
+      chunk.forEach((secret, index) => {
+        const baseIndex = index * 9;
+        placeholders.push(
+          `($${baseIndex + 1}, $${baseIndex + 2}, $${baseIndex + 3}, $${baseIndex + 4}, $${baseIndex + 5}, $${baseIndex + 6}, $${baseIndex + 7}, $${baseIndex + 8}, $${baseIndex + 9})`,
+        );
+        values.push(
+          projectId,
+          userId,
+          environment,
+          secret.type,
+          secret.key,
+          encrypt(String(secret.value), masterKey),
+          secret.metadata,
+          secret.can_view,
+          req.user.id,
+        );
+      });
+
+      const query = `INSERT INTO secrets (project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by)
+        VALUES ${placeholders.join(', ')}
+        ON CONFLICT (project_id, environment, key, user_id) DO UPDATE SET
+          encrypted_value = EXCLUDED.encrypted_value,
+          can_view = EXCLUDED.can_view,
+          metadata = COALESCE(EXCLUDED.metadata, secrets.metadata),
+          updated_at = now()`;
+
+      await client.query(query, values);
+      processedCount += chunk.length;
     }
+
     await client.query('COMMIT');
-    logAudit(req.user.id, projectId, 'secret_bulk_write', { count: secrets.length, env: environment });
-    logger.info({ userId: req.user.id, projectId, env: environment, count: secrets.length }, 'Bulk upsert completed');
-    
-    res.json({ success: true, count: secrets.length });
+    await invalidateSecretCache(projectId, environment);
+    logAudit(req.user.id, projectId, 'secret_bulk_write', { count: processedCount, env: environment });
+    logger.info({ userId: req.user.id, projectId, env: environment, count: processedCount }, 'Bulk upsert completed');
+
+    res.json({ success: true, count: processedCount });
   } catch (err: any) {
     await client.query('ROLLBACK');
     logger.error({ err: err.message, projectId, env: environment }, 'Bulk upsert failed, transaction rolled back');

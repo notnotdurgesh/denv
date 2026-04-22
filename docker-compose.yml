@@ -11,6 +11,27 @@ services:
       - "5432:5432"
     volumes:
       - synkrypt_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-synkrypt} -d ${DB_NAME:-synkrypt}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  synkrypt-redis:
+    image: redis:7-alpine
+    container_name: synkrypt-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - synkrypt_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   synkrypt-server:
     build:
@@ -23,11 +44,13 @@ services:
     environment:
       PORT: 2809
       DATABASE_URL: postgresql://${DB_USER:-synkrypt}:${DB_PASSWORD:-REDACTED_DB_PASSWORD}@synkrypt-db:5432/${DB_NAME:-synkrypt}
+      SESSION_REDIS_URL: redis://synkrypt-redis:6379
       SERVER_SECRET: ${SERVER_SECRET:-REDACTED_SERVER_SECRET}
       JWT_SECRET: ${JWT_SECRET:-REDACTED_JWT_SECRET}
       CORS_ORIGIN: http://localhost:8080
     depends_on:
       - synkrypt-db
+      - synkrypt-redis
 
   synkrypt-web:
     build:
@@ -44,3 +67,4 @@ services:
 
 volumes:
   synkrypt_data:
+  synkrypt_redis_data:

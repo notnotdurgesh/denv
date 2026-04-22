@@ -2,9 +2,26 @@ import fs from 'fs';
 import path from 'path';
 import pool from './db';
 
-const migrate = async () => {
+async function waitForDatabase(retries = 10, delayMs = 2000) {
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    try {
+      await pool.query('SELECT 1');
+      return;
+    } catch (err: any) {
+      console.warn(`Database not ready yet (attempt ${attempt}/${retries}): ${err?.message || err}`);
+      if (attempt === retries) {
+        throw new Error('Unable to connect to the database after multiple attempts');
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+export async function runMigrations() {
   const schemaPath = path.join(__dirname, 'schema.sql');
   const schema = fs.readFileSync(schemaPath, 'utf8');
+
+  await waitForDatabase();
 
   try {
     console.log('Running migrations...');
@@ -24,12 +41,8 @@ const migrate = async () => {
     `);
 
     console.log(' Migrations completed successfully');
-  } catch (err) {
+  } catch (err: any) {
     console.error(' Migration failed:', err);
-    process.exit(1);
-  } finally {
-    await pool.end();
+    throw err;
   }
-};
-
-migrate();
+}

@@ -2,6 +2,8 @@
 -- DenV V3.5 Schema - Professional Identity & Access
 -- ============================================================
 
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
 -- Users
 CREATE TABLE IF NOT EXISTS users (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -59,6 +61,8 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     expires_at  TIMESTAMPTZ NOT NULL,
     created_at  TIMESTAMPTZ DEFAULT now()
 );
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions (expires_at);
 
 -- Projects
 CREATE TABLE IF NOT EXISTS projects (

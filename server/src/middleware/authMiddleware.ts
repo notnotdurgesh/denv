@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
-import pool, { hashSessionToken } from '../db/db';
 import logger from '../utils/logger';
+import { getSession } from '../utils/sessionManager';
 
 const SESSION_COOKIE = 'synkrypt_session';
 
@@ -30,21 +30,19 @@ export const requireAuth = async (req: any, res: Response, next: NextFunction) =
   }
 
   try {
-    const result = await pool.query(
-      `SELECT s.user_id, u.email, u.name, u.is_platform_admin
-       FROM user_sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = $1 AND s.expires_at > now()`,
-      [hashSessionToken(token)]
-    );
-
-    if (!result.rows.length) {
+    const session = await getSession(token);
+    if (!session) {
       logger.warn({ path: req.path }, 'Auth denied: Session expired or invalid');
       return res.status(401).json({ error: 'Session expired or invalid.' });
     }
 
-    req.user = result.rows[0];
-    req.user.id = result.rows[0].user_id;
+    req.user = {
+      id: session.userId,
+      email: session.email,
+      name: session.name,
+      is_platform_admin: session.is_platform_admin,
+      role: session.is_platform_admin ? 'admin' : 'member',
+    };
     next();
   } catch (err: any) {
     logger.error({ err: err.message, userId: req.user?.id }, 'Identity lookup failed');

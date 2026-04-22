@@ -1,33 +1,15 @@
-import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import type { Request, Response } from 'express';
-import pool, { hashSessionToken, logAudit } from '../db/db';
+import pool, { logAudit } from '../db/db';
 import logger from '../utils/logger';
+import { createSession, deleteSession } from '../utils/sessionManager';
 
 const SESSION_COOKIE = 'synkrypt_session';
-const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 14; // 14 days
-
-function getJwtSecret() {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error('JWT_SECRET env var is not set.');
-  return secret;
-}
 
 function cookieOptions(maxAge?: number) {
   const secure = process.env.COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production';
   const maxAgeStr = maxAge !== undefined ? `; Max-Age=${maxAge}` : '';
   return `HttpOnly; Path=/; SameSite=Lax${secure ? '; Secure' : ''}${maxAgeStr}`;
-}
-
-async function createSession(userId: string): Promise<string> {
-  const token = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-  await pool.query(
-    `INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
-    [userId, hashSessionToken(token), expiresAt]
-  );
-  return token;
 }
 
 // POST /auth/register
@@ -142,7 +124,7 @@ export const logout = async (req: Request, res: Response) => {
 
   if (token) {
     try {
-      await pool.query('DELETE FROM user_sessions WHERE token_hash = $1', [hashSessionToken(token)]);
+      await deleteSession(token);
       logger.info('User session deleted (logout)');
     } catch (err: any) {
       logger.error({ err: err.message }, 'Failed to delete session on logout');
