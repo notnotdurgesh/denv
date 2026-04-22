@@ -23,6 +23,36 @@ function decrypt(data: { iv: string; content: string; tag: string }, masterKeyHe
   return Buffer.concat([decipher.update(Buffer.from(data.content, 'hex')), decipher.final()]).toString();
 }
 
+function normalizePositiveInteger(value: any, fallback: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.trunc(parsed);
+}
+
+function normalizeNonNegativeInteger(value: any, fallback: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return Math.trunc(parsed);
+}
+
+function buildSecretQueryFilters(req: any, params: any[]) {
+  const filters: string[] = [];
+  const prefix = typeof req.query.prefix === 'string' ? req.query.prefix.trim() : '';
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+  if (prefix) {
+    filters.push(`key ILIKE $${params.length + 1}`);
+    params.push(`${prefix}%`);
+  }
+
+  if (search) {
+    filters.push(`key ILIKE $${params.length + 1}`);
+    params.push(`%${search}%`);
+  }
+
+  return filters.length ? ` AND ${filters.join(' AND ')}` : '';
+}
+
 // ── Access helpers ───────────────────────────────────────────────────────────
 
 async function getProjectWithAccess(projectId: string, userId: string, role: string, env: string) {
@@ -65,18 +95,35 @@ export const listSecrets = async (req: any, res: Response) => {
   const env = req.query.env as string;
   if (!env) return res.status(400).json({ error: 'env query param required.' });
 
+  const limitValue = req.query.limit !== undefined ? normalizePositiveInteger(req.query.limit, 1000) : undefined;
+  const offset = Math.max(normalizeNonNegativeInteger(req.query.offset, 0), 0);
+
   try {
     const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, env);
     if (!project) return res.status(403).json({ error: 'Access denied.' });
 
-    const result = await pool.query(
-      `SELECT id, user_id, type, key, encrypted_value, metadata, can_view, created_by, created_at, updated_at
-       FROM secrets 
-       WHERE project_id = $1 AND environment = $2 
-       AND (user_id IS NULL OR user_id = $3)
-       ORDER BY key ASC`,
-      [projectId, env, req.user.id]
-    );
+    const queryParams: any[] = [projectId, env, req.user.id];
+    const extraFilters = buildSecretQueryFilters(req, queryParams);
+
+    const queryParts = [
+      `SELECT id, user_id, type, key, encrypted_value, metadata, can_view, created_by, created_at, updated_at`,
+      `FROM secrets`,
+      `WHERE project_id = $1 AND environment = $2`,
+      `AND (user_id IS NULL OR user_id = $3)`,
+      extraFilters,
+      `ORDER BY key ASC`,
+    ];
+    if (limitValue !== undefined) {
+      queryParts.push(`LIMIT $${queryParams.length + 1}`);
+      queryParams.push(Math.min(limitValue, 2000));
+      queryParts.push(`OFFSET $${queryParams.length + 1}`);
+      queryParams.push(offset);
+    } else if (offset > 0) {
+      queryParts.push(`OFFSET $${queryParams.length + 1}`);
+      queryParams.push(offset);
+    }
+
+    const result = await pool.query(queryParts.join('\n'), queryParams);
 
     const masterKey = decryptMasterKey(project.master_key);
 
@@ -93,8 +140,8 @@ export const listSecrets = async (req: any, res: Response) => {
       updated_at: row.updated_at,
     }));
 
-    logger.debug({ projectId, userId: req.user.id, env, count: secrets.length }, 'Secrets listed');
-    res.json({ secrets });
+    logger.debug({ projectId, userId: req.user.id, env, limit: limitValue, offset, count: secrets.length }, 'Secrets listed');
+    res.json({ secrets, limit: limitValue, offset, count: secrets.length });
   } catch (err: any) {
     logger.error({ err: err.message, projectId, env }, 'Failed to list secrets');
     res.status(500).json({ error: 'Internal server error.' });
@@ -203,17 +250,35 @@ export const pullSecrets = async (req: any, res: Response) => {
   const env = req.query.env as string;
   if (!env) return res.status(400).json({ error: 'env query param required.' });
 
+  const limitValue = req.query.limit !== undefined ? normalizePositiveInteger(req.query.limit, 1000) : undefined;
+  const offset = Math.max(normalizeNonNegativeInteger(req.query.offset, 0), 0);
+
   try {
     const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, env);
     if (!project) return res.status(403).json({ error: 'Access denied.' });
 
-    const result = await pool.query(
-      `SELECT user_id, key, encrypted_value, can_view FROM secrets
-       WHERE project_id = $1 AND environment = $2 
-       AND (user_id IS NULL OR user_id = $3)
-       AND can_view = TRUE ORDER BY user_id ASC NULLS FIRST, key ASC`,
-      [projectId, env, req.user.id]
-    );
+    const queryParams: any[] = [projectId, env, req.user.id];
+    const extraFilters = buildSecretQueryFilters(req, queryParams);
+
+    const queryParts = [
+      `SELECT user_id, key, encrypted_value, can_view FROM secrets`,
+      `WHERE project_id = $1 AND environment = $2`,
+      `AND (user_id IS NULL OR user_id = $3)`,
+      `AND can_view = TRUE`,
+      extraFilters,
+      `ORDER BY user_id ASC NULLS FIRST, key ASC`,
+    ];
+    if (limitValue !== undefined) {
+      queryParts.push(`LIMIT $${queryParams.length + 1}`);
+      queryParams.push(Math.min(limitValue, 2000));
+      queryParts.push(`OFFSET $${queryParams.length + 1}`);
+      queryParams.push(offset);
+    } else if (offset > 0) {
+      queryParts.push(`OFFSET $${queryParams.length + 1}`);
+      queryParams.push(offset);
+    }
+
+    const result = await pool.query(queryParts.join('\n'), queryParams);
 
     const masterKey = decryptMasterKey(project.master_key);
     const secrets: Record<string, string> = {};
@@ -222,9 +287,9 @@ export const pullSecrets = async (req: any, res: Response) => {
     }
 
     logAudit(req.user.id, projectId, 'secret_read', { env, method: 'pull' });
-    logger.info({ userId: req.user.id, projectId, env, count: result.rows.length }, 'Secrets pulled (CLI/env)');
+    logger.info({ userId: req.user.id, projectId, env, limit: limitValue, offset, count: result.rows.length }, 'Secrets pulled (CLI/env)');
     
-    res.json({ secrets });
+    res.json({ secrets, limit: limitValue, offset, count: result.rows.length });
   } catch (err: any) {
     logger.error({ err: err.message, projectId, env }, 'Pull secrets failed');
     res.status(500).json({ error: 'Internal server error.' });
@@ -237,17 +302,34 @@ export const runSecrets = async (req: any, res: Response) => {
   const env = req.query.env as string;
   if (!env) return res.status(400).json({ error: 'env query param required.' });
 
+  const limitValue = req.query.limit !== undefined ? normalizePositiveInteger(req.query.limit, 1000) : undefined;
+  const offset = Math.max(normalizeNonNegativeInteger(req.query.offset, 0), 0);
+
   try {
     const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, env);
     if (!project) return res.status(403).json({ error: 'Access denied.' });
 
-    const result = await pool.query(
-      `SELECT user_id, key, encrypted_value, can_view FROM secrets
-       WHERE project_id = $1 AND environment = $2 
-       AND (user_id IS NULL OR user_id = $3)
-       ORDER BY user_id ASC NULLS FIRST, key ASC`,
-      [projectId, env, req.user.id]
-    );
+    const queryParams: any[] = [projectId, env, req.user.id];
+    const extraFilters = buildSecretQueryFilters(req, queryParams);
+
+    const queryParts = [
+      `SELECT user_id, key, encrypted_value, can_view FROM secrets`,
+      `WHERE project_id = $1 AND environment = $2`,
+      `AND (user_id IS NULL OR user_id = $3)`,
+      extraFilters,
+      `ORDER BY user_id ASC NULLS FIRST, key ASC`,
+    ];
+    if (limitValue !== undefined) {
+      queryParts.push(`LIMIT $${queryParams.length + 1}`);
+      queryParams.push(Math.min(limitValue, 2000));
+      queryParts.push(`OFFSET $${queryParams.length + 1}`);
+      queryParams.push(offset);
+    } else if (offset > 0) {
+      queryParts.push(`OFFSET $${queryParams.length + 1}`);
+      queryParams.push(offset);
+    }
+
+    const result = await pool.query(queryParts.join('\n'), queryParams);
 
     const masterKey = decryptMasterKey(project.master_key);
     const secrets: Record<string, string> = {};
@@ -263,9 +345,9 @@ export const runSecrets = async (req: any, res: Response) => {
     }
 
     logAudit(req.user.id, projectId, 'secret_read', { env, method: 'run' });
-    logger.info({ userId: req.user.id, projectId, env, count: result.rows.length, restrictedCount: restrictedValues.length }, 'Secrets run (CLI injection)');
+    logger.info({ userId: req.user.id, projectId, env, limit: limitValue, offset, count: result.rows.length, restrictedCount: restrictedValues.length }, 'Secrets run (CLI injection)');
     
-    res.json({ secrets, restrictedValues });
+    res.json({ secrets, restrictedValues, limit: limitValue, offset, count: result.rows.length });
   } catch (err: any) {
     logger.error({ err: err.message, projectId, env }, 'Run secrets failed');
     res.status(500).json({ error: 'Internal server error.' });

@@ -81,10 +81,58 @@ export const api = {
     request("POST", orgId ? `/orgs/${orgId}/projects` : "/projects", body),
   updateProject: (projectId: string, body: any) =>
     request("PUT", `/projects/${projectId}`, body),
-  pullSecrets: (projectId: string, env: string) =>
-    request("GET", `/projects/${projectId}/secrets/pull?env=${env}`),
-  runSecrets: (projectId: string, env: string) =>
-    request("GET", `/projects/${projectId}/secrets/run?env=${env}`),
+  listSecrets: (
+    projectId: string,
+    env: string,
+    options: { limit?: number; offset?: number; prefix?: string; search?: string } = {},
+  ) => {
+    const params = new URLSearchParams({ env });
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.offset !== undefined) params.set("offset", String(options.offset));
+    if (options.prefix) params.set("prefix", options.prefix);
+    if (options.search) params.set("search", options.search);
+    return request("GET", `/projects/${projectId}/secrets?${params.toString()}`) as Promise<{
+      secrets: Record<string, string>;
+      limit: number;
+      offset: number;
+      count: number;
+    }>;
+  },
+  pullSecrets: (
+    projectId: string,
+    env: string,
+    options: { limit?: number; offset?: number; prefix?: string; search?: string } = {},
+  ) => {
+    const params = new URLSearchParams({ env });
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.offset !== undefined) params.set("offset", String(options.offset));
+    if (options.prefix) params.set("prefix", options.prefix);
+    if (options.search) params.set("search", options.search);
+    return request("GET", `/projects/${projectId}/secrets/pull?${params.toString()}`) as Promise<{
+      secrets: Record<string, string>;
+      limit: number;
+      offset: number;
+      count: number;
+    }>;
+  },
+  runSecrets: (
+    projectId: string,
+    env: string,
+    options: { limit?: number; offset?: number; prefix?: string; search?: string } = {},
+  ) => {
+    const params = new URLSearchParams({ env });
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.offset !== undefined) params.set("offset", String(options.offset));
+    if (options.prefix) params.set("prefix", options.prefix);
+    if (options.search) params.set("search", options.search);
+    return request("GET", `/projects/${projectId}/secrets/run?${params.toString()}`) as Promise<{
+      secrets: Record<string, string>;
+      restrictedValues?: string[];
+      limit: number;
+      offset: number;
+      count: number;
+    }>;
+  },
   bulkUpsertSecrets: (projectId: string, body: any) =>
     request("POST", `/projects/${projectId}/secrets/bulk`, body),
   getMe: () => request("GET", "/auth/me"),

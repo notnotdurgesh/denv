@@ -461,11 +461,14 @@ program
   .option("-e, --env <env>", "Environment (dev, staging, prod)")
   .option("-P, --project <project>", "Project ID or project key to use")
   .option("--offline", "Use local cached secrets only")
+  .option("--prefix <prefix>", "Only fetch secrets whose keys begin with the given prefix")
+  .option("--batch-size <batchSize>", "Paginated secret retrieval batch size", Number)
   .action(async (options) => {
     const environment = resolveEnvironment(options.env);
     const project = await resolveSelectedProject(options.project);
     const offlineEnabled = getProjectOfflineEnabled(project);
     const cached = offlineEnabled ? loadSecretCache(project.projectId, environment) : null;
+    const batchSize = resolveSecretBatchSize(options.batchSize);
 
     if (options.offline && !offlineEnabled) {
       console.error(" Offline cache support is disabled for this project.");
@@ -484,7 +487,15 @@ program
         return;
       }
 
-      const secretsData = (await api.pullSecrets(project.projectId, environment)) as any;
+      const secretsData = await fetchPagedSecretData(
+        (offset, limit) => api.pullSecrets(project.projectId, environment, {
+          limit: limit || undefined,
+          offset: offset || undefined,
+          prefix: options.prefix,
+        }),
+        batchSize,
+      );
+
       if (offlineEnabled) {
         saveSecretCache(project.projectId, environment, secretsData.secrets);
       }
@@ -620,6 +631,42 @@ function buildSafeExecutionEnv(secrets: Record<string, string>, inheritEnv: bool
   return safeEnv;
 }
 
+const DEFAULT_SECRET_BATCH_SIZE = Number(process.env.SYNKRYPT_SECRET_BATCH_SIZE || "1000");
+const MIN_SECRET_BATCH_SIZE = 50;
+
+function resolveSecretBatchSize(cliBatchSize?: number) {
+  if (typeof cliBatchSize === "number" && cliBatchSize > 0) return Math.max(cliBatchSize, MIN_SECRET_BATCH_SIZE);
+  if (DEFAULT_SECRET_BATCH_SIZE > 0) return Math.max(DEFAULT_SECRET_BATCH_SIZE, MIN_SECRET_BATCH_SIZE);
+  return 1000;
+}
+
+async function fetchPagedSecretData(
+  fetchPage: (offset: number, limit: number) => Promise<{ secrets: Record<string, string>; restrictedValues?: string[]; count?: number }>,
+  batchSize: number,
+) {
+  if (!batchSize) {
+    return await fetchPage(0, 0);
+  }
+
+  let offset = 0;
+  const combined = {
+    secrets: {} as Record<string, string>,
+    restrictedValues: [] as string[],
+  };
+
+  while (true) {
+    const page = await fetchPage(offset, batchSize);
+    Object.assign(combined.secrets, page.secrets || {});
+    if (page.restrictedValues?.length) combined.restrictedValues.push(...page.restrictedValues);
+
+    const pageCount = page.count ?? Object.keys(page.secrets || {}).length;
+    if (pageCount === 0 || pageCount < batchSize) break;
+    offset += batchSize;
+  }
+
+  return combined;
+}
+
 program
   .command("run")
   .description(
@@ -628,6 +675,8 @@ program
   .option("-e, --env <env>", "Environment (dev, staging, prod)")
   .option("-P, --project <project>", "Project ID or project key to use")
   .option("--offline", "Use local cached secrets only")
+  .option("--prefix <prefix>", "Only fetch secrets whose keys begin with the given prefix")
+  .option("--batch-size <batchSize>", "Paginated secret retrieval batch size", Number)
   .option("--inherit-env", "Retain the current shell environment in addition to injected secrets")
   .option("--shell", "Execute the command through a shell (less secure)")
   .argument("<cmd...>", "Command to run")
@@ -636,6 +685,7 @@ program
     const project = await resolveSelectedProject(options.project);
     const offlineEnabled = getProjectOfflineEnabled(project);
     const cached = offlineEnabled ? loadSecretCache(project.projectId, environment) : null;
+    const batchSize = resolveSecretBatchSize(options.batchSize);
 
     if (options.offline && !offlineEnabled) {
       console.error(" Offline cache support is disabled for this project.");
@@ -657,7 +707,15 @@ program
         console.log("Using offline cache for command injection.");
       } else {
         try {
-          secretsData = (await api.runSecrets(project.projectId, environment)) as any;
+          secretsData = await fetchPagedSecretData(
+            (offset, limit) => api.runSecrets(project.projectId, environment, {
+              limit: limit || undefined,
+              offset: offset || undefined,
+              prefix: options.prefix,
+            }),
+            batchSize,
+          );
+
           if (offlineEnabled) {
             saveSecretCache(project.projectId, environment, secretsData.secrets, secretsData.restrictedValues || []);
           }
@@ -686,13 +744,25 @@ program
       );
 
       const [command, ...args] = cmdArgs;
+      const restrictedValues = (secretsData.restrictedValues || []) as string[];
+      const useMasking = restrictedValues.length > 0;
+
       const child = spawn(command, args, {
-        stdio: ["inherit", "pipe", "pipe"],
+        stdio: useMasking ? ["inherit", "pipe", "pipe"] : "inherit",
         env: injectedEnv,
         shell: !!options.shell,
       });
 
-      const restrictedValues = (secretsData.restrictedValues || []) as string[];
+      if (!useMasking) {
+        child.on("exit", (code) => {
+          process.exit(code ?? 0);
+        });
+        child.on("error", (err) => {
+          console.error(` Command execution failed: ${err.message}`);
+          process.exit(1);
+        });
+        return;
+      }
 
       const mask = (data: Buffer) => {
         let str = data.toString();
@@ -715,6 +785,10 @@ program
 
       child.on("exit", (code) => {
         process.exit(code ?? 0);
+      });
+      child.on("error", (err) => {
+        console.error(` Command execution failed: ${err.message}`);
+        process.exit(1);
       });
     } catch (err: any) {
       console.error(` Failed to run command: ${err.message}`);
