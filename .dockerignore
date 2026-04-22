@@ -1,0 +1,11 @@
+node_modules
+.git
+logs
+dist
+.vscode
+*.log
+*.env
+.bun
+.bun.lock
+npm-debug.log*
+.dockerignore

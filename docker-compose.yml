@@ -1,0 +1,46 @@
+services:
+  synkrypt-db:
+    image: postgres:15-alpine
+    container_name: synkrypt-db
+    restart: always
+    environment:
+      POSTGRES_USER: ${DB_USER:-synkrypt}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-REDACTED_DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME:-synkrypt}
+    ports:
+      - "5432:5432"
+    volumes:
+      - synkrypt_data:/var/lib/postgresql/data
+
+  synkrypt-server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: synkrypt-server
+    restart: always
+    ports:
+      - "2809:2809"
+    environment:
+      PORT: 2809
+      DATABASE_URL: postgresql://${DB_USER:-synkrypt}:${DB_PASSWORD:-REDACTED_DB_PASSWORD}@synkrypt-db:5432/${DB_NAME:-synkrypt}
+      SERVER_SECRET: ${SERVER_SECRET:-REDACTED_SERVER_SECRET}
+      JWT_SECRET: ${JWT_SECRET:-REDACTED_JWT_SECRET}
+      CORS_ORIGIN: http://localhost:8080
+    depends_on:
+      - synkrypt-db
+
+  synkrypt-web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    container_name: synkrypt-web
+    restart: always
+    ports:
+      - "8080:80"
+    environment:
+      VITE_SYNKRYPT_SERVER_URL: http://localhost:2809
+    depends_on:
+      - synkrypt-server
+
+volumes:
+  synkrypt_data:
