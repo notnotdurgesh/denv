@@ -556,13 +556,43 @@ program
     }
   });
 
+function buildSafeExecutionEnv(secrets: Record<string, string>, inheritEnv: boolean) {
+  const sensitiveKeys = ["SYNKRYPT_SESSION_TOKEN", "SYNKRYPT_PRIVATE_KEY"];
+
+  const baseEnv: Record<string, string> = {
+    PATH: process.env.PATH || "",
+  };
+
+  if (process.env.HOME) baseEnv.HOME = process.env.HOME;
+  if (process.env.USERPROFILE) baseEnv.USERPROFILE = process.env.USERPROFILE;
+  if (process.env.PWD) baseEnv.PWD = process.env.PWD;
+  if (process.env.TEMP) baseEnv.TEMP = process.env.TEMP;
+  if (process.env.TMPDIR) baseEnv.TMPDIR = process.env.TMPDIR;
+  if (process.env.TMP) baseEnv.TMP = process.env.TMP;
+  if (process.env.LANG) baseEnv.LANG = process.env.LANG;
+  if (process.env.TERM) baseEnv.TERM = process.env.TERM;
+
+  const inheritedEnv = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key, value]) => value !== undefined && !sensitiveKeys.includes(key),
+    ),
+  ) as Record<string, string>;
+
+  const safeEnv = inheritEnv ? { ...inheritedEnv, ...secrets } : { ...baseEnv, ...secrets };
+
+  safeEnv.SYNKRYPT_START_TIME = Date.now().toString();
+  return safeEnv;
+}
+
 program
   .command("run")
   .description(
-    "Inject ALL secrets into the process environment and run a command",
+    "Inject ALL secrets into a minimal process environment and run a command",
   )
   .option("-e, --env <env>", "Environment (dev, staging, prod)")
   .option("-P, --project <project>", "Project ID or project key to use")
+  .option("--inherit-env", "Retain the current shell environment in addition to injected secrets")
+  .option("--shell", "Execute the command through a shell (less secure)")
   .argument("<cmd...>", "Command to run")
   .action(async (cmdArgs, options) => {
     const environment = resolveEnvironment(options.env);
@@ -570,22 +600,26 @@ program
 
     try {
       const secretsData = (await api.runSecrets(project.projectId, environment)) as any;
+      const environmentSecrets: Record<string, string> = {};
 
-      const injectedEnv = {
-        ...process.env,
-        ...secretsData.secrets,
-        SYNKRYPT_START_TIME: Date.now().toString(),
-      };
+      for (const [key, secret] of Object.entries(secretsData.secrets)) {
+        environmentSecrets[key] = secret as string;
+      }
+
+      const injectedEnv = buildSafeExecutionEnv(
+        environmentSecrets,
+        !!options.inheritEnv,
+      );
 
       console.log(
-        `🚀 Injecting ${Object.keys(secretsData.secrets).length} secrets and starting process...`,
+        `🚀 Injecting ${Object.keys(environmentSecrets).length} secrets and starting process...`,
       );
 
       const [command, ...args] = cmdArgs;
       const child = spawn(command, args, {
         stdio: ["inherit", "pipe", "pipe"],
         env: injectedEnv,
-        shell: true,
+        shell: !!options.shell,
       });
 
       const restrictedValues = (secretsData.restrictedValues || []) as string[];

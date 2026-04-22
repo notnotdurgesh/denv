@@ -4,6 +4,7 @@ import os from "os";
 
 export const GLOBAL_CONFIG_DIR = path.join(os.homedir(), ".synkrypt");
 const SESSION_FILE = path.join(GLOBAL_CONFIG_DIR, "session.json");
+const IDENTITY_FILE = path.join(GLOBAL_CONFIG_DIR, "identity.json");
 const LOCAL_CONFIG_DIR = ".synkrypt";
 const PROJECT_CONFIG = path.join(LOCAL_CONFIG_DIR, "config.json");
 
@@ -20,27 +21,66 @@ export type WorkspaceConfig = {
   projects?: Record<string, LinkedProject>;
 };
 
+function isWindowsPlatform() {
+  return process.platform === "win32";
+}
+
+function setSecureMode(filePath: string) {
+  if (isWindowsPlatform()) return;
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    // best effort; continue if the OS does not support chmod on this path
+  }
+}
+
+function setSecureDirMode(dirPath: string) {
+  if (isWindowsPlatform()) return;
+  try {
+    fs.chmodSync(dirPath, 0o700);
+  } catch {
+    // best effort
+  }
+}
+
 export function ensureDirs() {
   if (!fs.existsSync(GLOBAL_CONFIG_DIR)) fs.mkdirSync(GLOBAL_CONFIG_DIR, { recursive: true });
   if (!fs.existsSync(LOCAL_CONFIG_DIR)) fs.mkdirSync(LOCAL_CONFIG_DIR, { recursive: true });
+  setSecureDirMode(GLOBAL_CONFIG_DIR);
+  setSecureDirMode(LOCAL_CONFIG_DIR);
+}
+
+function writeSecureFile(filePath: string, content: string) {
+  fs.writeFileSync(filePath, content, { mode: isWindowsPlatform() ? 0o600 : 0o600 });
+  setSecureMode(filePath);
 }
 
 export function saveSession(token: string) {
   ensureDirs();
-  fs.writeFileSync(SESSION_FILE, JSON.stringify({ token }, null, 2));
+  writeSecureFile(SESSION_FILE, JSON.stringify({ token }, null, 2));
 }
 
 export function getSession(): string {
+  const envToken = process.env.SYNKRYPT_SESSION_TOKEN;
+  if (envToken) return envToken;
+
   if (!fs.existsSync(SESSION_FILE)) {
     console.error(" Not logged in. Run 'synkrypt login' first.");
     process.exit(1);
   }
+
+  setSecureMode(SESSION_FILE);
   return JSON.parse(fs.readFileSync(SESSION_FILE, "utf8")).token;
 }
 
 export function getIdentity() {
-  const IDENTITY_FILE = path.join(GLOBAL_CONFIG_DIR, "identity.json");
+  const envKey = process.env.SYNKRYPT_PRIVATE_KEY;
+  if (envKey) {
+    return { privateKey: envKey };
+  }
+
   if (!fs.existsSync(IDENTITY_FILE)) return null;
+  setSecureMode(IDENTITY_FILE);
   return JSON.parse(fs.readFileSync(IDENTITY_FILE, "utf8"));
 }
 
