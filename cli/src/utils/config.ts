@@ -7,6 +7,18 @@ const SESSION_FILE = path.join(GLOBAL_CONFIG_DIR, "session.json");
 const LOCAL_CONFIG_DIR = ".synkrypt";
 const PROJECT_CONFIG = path.join(LOCAL_CONFIG_DIR, "config.json");
 
+export type LinkedProject = {
+  projectId: string;
+  projectKey?: string;
+  name?: string;
+  organizationId?: string;
+};
+
+export type WorkspaceConfig = {
+  currentProjectId?: string;
+  projects?: Record<string, LinkedProject>;
+};
+
 export function ensureDirs() {
   if (!fs.existsSync(GLOBAL_CONFIG_DIR)) fs.mkdirSync(GLOBAL_CONFIG_DIR, { recursive: true });
   if (!fs.existsSync(LOCAL_CONFIG_DIR)) fs.mkdirSync(LOCAL_CONFIG_DIR, { recursive: true });
@@ -40,14 +52,62 @@ export function getUsablePrivateKey() {
   return identity.privateKey;
 }
 
-export function getProjectConfig() {
+export function getProjectConfig(): WorkspaceConfig | null {
   if (!fs.existsSync(PROJECT_CONFIG)) return null;
-  return JSON.parse(fs.readFileSync(PROJECT_CONFIG, "utf8"));
+  try {
+    return JSON.parse(fs.readFileSync(PROJECT_CONFIG, "utf8"));
+  } catch (err: any) {
+    console.error(
+      `Failed to read workspace config at ${PROJECT_CONFIG}: ${err.message}`,
+    );
+    process.exit(1);
+  }
 }
 
-export function setProjectConfig(config: any) {
+export function setProjectConfig(update: Partial<WorkspaceConfig>) {
   ensureDirs();
-  fs.writeFileSync(PROJECT_CONFIG, JSON.stringify(config, null, 2));
+  const existingConfig = getProjectConfig() || {};
+  const nextConfig: WorkspaceConfig = {
+    ...existingConfig,
+    ...update,
+    projects: {
+      ...(existingConfig.projects || {}),
+      ...(update.projects || {}),
+    },
+  };
+  fs.writeFileSync(PROJECT_CONFIG, JSON.stringify(nextConfig, null, 2));
+}
+
+export function linkProject(project: LinkedProject) {
+  ensureDirs();
+  const existingConfig = getProjectConfig() || {};
+  const nextProjects = {
+    ...(existingConfig.projects || {}),
+    [project.projectId]: project,
+  };
+  setProjectConfig({
+    projects: nextProjects,
+    currentProjectId: project.projectId,
+  });
+}
+
+export function setCurrentProject(projectId: string) {
+  const config = getProjectConfig();
+  if (!config?.projects?.[projectId]) {
+    console.error(
+      ` Project '${projectId}' is not linked. Use 'synkrypt use <projectKey>' to add it first or 'synkrypt context list' to view linked projects.`,
+    );
+    process.exit(1);
+  }
+  setProjectConfig({ currentProjectId: projectId });
+}
+
+export function getLinkedProjects(): Record<string, LinkedProject> {
+  return getProjectConfig()?.projects || {};
+}
+
+export function getCurrentProjectId(): string | undefined {
+  return getProjectConfig()?.currentProjectId;
 }
 
 export function deleteSession() {
@@ -56,9 +116,19 @@ export function deleteSession() {
 
 export function requireProjectConfig() {
   const config = getProjectConfig();
-  if (!config?.projectKey) {
-    console.error(" Project not configured. Run 'synkrypt use <projectKey>' first.");
+  if (!config?.currentProjectId) {
+    console.error(
+      "Project not configured. Run 'synkrypt use <projectKey>' to link a project or 'synkrypt context use <projectId>' to select a linked project.",
+    );
     process.exit(1);
   }
-  return config;
+
+  const project = config.projects?.[config.currentProjectId];
+  if (!project) {
+    console.error(
+      "The selected project is missing from workspace config. Run 'synkrypt context list' to inspect linked projects.",
+    );
+    process.exit(1);
+  }
+  return project;
 }

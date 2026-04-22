@@ -23,7 +23,8 @@ type SecretsResponse = {
 };
 
 export async function runCommand(commandArgs: string[], options: { env: string }) {
-  const { projectId } = requireProjectConfig();
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
   const privateKey = getUsablePrivateKey();
   const environment = options.env || "dev";
   assertEnvironment(environment);

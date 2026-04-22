@@ -93,7 +93,8 @@ export async function setSecretCommand(
   keyValuePair: string,
   options: { env: string; readUsers?: string; writeUsers?: string }
 ) {
-  const { projectId } = requireProjectConfig();
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
   const privateKey = getUsablePrivateKey();
   const [key, value] = keyValuePair.split("=");
   const environment = options.env || "dev";
@@ -188,7 +189,8 @@ export async function updateSecretPermissionsCommand(
   key: string,
   options: { env: string; readUsers?: string; writeUsers?: string }
 ) {
-  const { projectId } = requireProjectConfig();
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
   const privateKey = getUsablePrivateKey();
   const environment = options.env || "dev";
   assertEnvironment(environment);
@@ -239,7 +241,8 @@ export async function updateSecretPermissionsCommand(
 }
 
 export async function pullSecretsCommand(options: { env: string }) {
-  const { projectId } = requireProjectConfig();
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
   const privateKey = getUsablePrivateKey();
   const environment = options.env || "dev";
   assertEnvironment(environment);
@@ -268,7 +271,8 @@ export async function pullSecretsCommand(options: { env: string }) {
 }
 
 export async function migrateLegacySecretsCommand(options: { env?: string; all?: boolean }) {
-  const { projectId } = requireProjectConfig();
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
   const privateKey = getUsablePrivateKey();
 
   const environments = options.all

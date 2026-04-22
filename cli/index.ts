@@ -8,7 +8,10 @@ import * as p from "@clack/prompts";
 import pc from "picocolors";
 import {
   saveSession,
-  setProjectConfig,
+  linkProject,
+  setCurrentProject,
+  getProjectConfig,
+  getLinkedProjects,
   requireProjectConfig,
   ensureDirs,
   deleteSession,
@@ -107,10 +110,14 @@ program
     try {
       const data = (await api.getProjectByKey(projectKey)) as any;
       ensureDirs();
-      setProjectConfig({ projectKey });
+      linkProject({
+        projectKey,
+        projectId: data.project.id,
+        name: data.project.name,
+      });
 
       console.log(` Project linked: ${data.project.name}`);
-      console.log(`📂 Configuration saved to ./.synkrypt/config.json`);
+      console.log(`📂 Current workspace project set to '${data.project.name}' (${data.project.id})`);
     } catch (err: any) {
       console.error(` Failed to link project: ${err.message}`);
     }
@@ -125,11 +132,7 @@ program
     const config = requireProjectConfig();
 
     try {
-      const data = (await api.getProjectByKey(config.projectKey)) as any;
-      const secretsData = (await api.pullSecrets(
-        data.project.id,
-        options.env,
-      )) as any;
+      const secretsData = (await api.pullSecrets(config.projectId, options.env)) as any;
 
       let lines: string[] = [];
       for (const [key, val] of Object.entries(secretsData.secrets)) {
@@ -192,8 +195,7 @@ program
         return;
       }
 
-      const data = (await api.getProjectByKey(config.projectKey)) as any;
-      await api.bulkUpsertSecrets(data.project.id, {
+      await api.bulkUpsertSecrets(config.projectId, {
         environment: options.env,
         secrets,
         isPersonal: !!options.personal,
@@ -241,11 +243,7 @@ program
     const config = requireProjectConfig();
 
     try {
-      const data = (await api.getProjectByKey(config.projectKey)) as any;
-      const secretsData = (await api.runSecrets(
-        data.project.id,
-        options.env,
-      )) as any;
+      const secretsData = (await api.runSecrets(config.projectId, options.env)) as any;
 
       const injectedEnv = {
         ...process.env,
@@ -293,30 +291,102 @@ program
     }
   });
 
+const contextCommand = program
+  .command("context")
+  .description("Manage workspace project context");
+
+contextCommand
+  .command("use <projectId>")
+  .description("Switch the active workspace project")
+  .action((projectId) => {
+    try {
+      setCurrentProject(projectId);
+      const project = getLinkedProjects()[projectId];
+      const projectName = project?.name ? ` '${project.name}'` : "";
+      console.log(` Active project set to${projectName} (${projectId})`);
+    } catch (err: any) {
+      console.error(` Failed to switch context: ${err.message}`);
+    }
+  });
+
+contextCommand
+  .command("list")
+  .description("List all linked workspace projects")
+  .action(() => {
+    const projects = getLinkedProjects();
+    const currentProjectId = getProjectConfig()?.currentProjectId;
+
+    if (!Object.keys(projects).length) {
+      console.log("No projects linked. Use 'synkrypt use <projectKey>' to link a project.");
+      return;
+    }
+
+    console.log("Linked workspace projects:");
+    for (const [projectId, project] of Object.entries(projects)) {
+      const status = projectId === currentProjectId ? "* current" : "";
+      const projectKeyLabel = project.projectKey ? ` [key=${project.projectKey}]` : "";
+      console.log(
+        `- ${project.name || projectId} (${projectId})${projectKeyLabel} ${status}`.trim(),
+      );
+    }
+  });
+
+contextCommand
+  .command("current")
+  .description("Show the current active workspace project")
+  .action(() => {
+    const project = requireProjectConfig();
+    console.log(`Current project: ${project.name || project.projectId} (${project.projectId})`);
+  });
+
 program
   .command("update")
   .description("Update the DenV CLI to the latest version")
-  .action(() => {
-    console.log("Checking for updates and running installer...");
-
+  .option("-v, --version <version>", "Install a specific CLI version")
+  .action((options) => {
     const isWindows = process.platform === "win32";
+    const installBase =
+      process.env.SYNKRYPT_INSTALL_BASE_URL || "https://synkrypt.abhilaksharora.com";
+    const versionParam = options.version
+      ? `?version=${encodeURIComponent(options.version)}`
+      : "";
+    const installScript = isWindows
+      ? `${installBase}/install.ps1${versionParam}`
+      : `${installBase}/install.sh${versionParam}`;
+
+    console.log(`Running installer from ${installScript}...`);
+
     const cmd = isWindows
-      ? "powershell -ExecutionPolicy Bypass -Command \"irm https://synkrypt.abhilaksharora.com/install.ps1 | iex\""
-      : "curl -fsSL https://synkrypt.abhilaksharora.com/install.sh | bash";
+      ? `powershell -ExecutionPolicy Bypass -Command "irm ${installScript} | iex"`
+      : `curl -fsSL ${installScript} | bash`;
 
     const child = spawn(cmd, {
       shell: true,
       stdio: "inherit",
     });
 
+    child.on("error", (err: Error) => {
+      console.error(`\nUpdate command failed to execute: ${err.message}`);
+      process.exit(1);
+    });
+
     child.on("exit", (code) => {
       if (code !== 0) {
         console.error(
-          "\nUpdate failed. You may need to run this command with higher privileges or check your internet connection.",
+          "\nUpdate failed. Ensure you have network access and the installer URL is reachable.",
         );
+      } else {
+        console.log("CLI update completed.");
       }
       process.exit(code ?? 0);
     });
+  });
+
+program
+  .command("version")
+  .description("Show the current Synkrypt CLI version")
+  .action(() => {
+    console.log(version);
   });
 
 program

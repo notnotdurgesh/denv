@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { apiFetch } from "../utils/api";
-import { getIdentity, getUsablePrivateKey, setProjectConfig, requireProjectConfig } from "../utils/config";
+import { getIdentity, getUsablePrivateKey, linkProject, requireProjectConfig } from "../utils/config";
 import { decryptSymmetric, encryptAsymmetric, decryptAsymmetric, encryptSymmetric } from "../utils/crypto";
 import { ALLOWED_ENVIRONMENTS } from "../utils/environment";
 
@@ -72,7 +72,14 @@ export async function createProjectCommand(projectId: string, options: { org: st
         encryptedProjectKey,
       }),
     });
-    setProjectConfig({ projectId, organizationId: options.org });
+
+    linkProject({
+      projectId,
+      projectKey,
+      organizationId: options.org,
+      name: projectId,
+    });
+
     console.log(` Project '${projectId}' created and linked.`);
   } catch (err: any) {
     console.error(` Failed to create project: ${err.message}`);
@@ -80,17 +87,18 @@ export async function createProjectCommand(projectId: string, options: { org: st
 }
 
 export function linkProjectCommand(projectId: string, options: { org?: string }) {
-  const config: Record<string, string> = { projectId };
-  if (options.org) {
-    config.organizationId = options.org;
-  }
-
-  setProjectConfig(config);
+  linkProject({
+    projectId,
+    projectKey: "",
+    name: projectId,
+    organizationId: options.org,
+  });
   console.log(` Linked to project '${projectId}'`);
 }
 
 export async function addMemberCommand(targetUserId: string, options: { role?: string; template?: string }) {
-  const { projectId } = requireProjectConfig();
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
   const identity = getIdentity();
   const privateKey = getUsablePrivateKey();
 
@@ -123,7 +131,8 @@ export async function addMemberCommand(targetUserId: string, options: { role?: s
 }
 
 export async function revokeMemberCommand(targetUserId: string) {
-  const { projectId } = requireProjectConfig();
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
   const privateKey = getUsablePrivateKey();
 
   try {
@@ -222,7 +231,8 @@ export async function rotateProjectAndRevokeMember(
 }
 
 export async function linkGithubRepoCommand(options: { repo: string }) {
-  const { projectId } = requireProjectConfig();
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
   const repo = options.repo?.trim();
   if (!repo || !repo.includes("/")) {
     console.error(" Invalid repo format. Use --repo owner/name");
