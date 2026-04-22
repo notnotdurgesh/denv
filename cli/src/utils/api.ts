@@ -41,6 +41,11 @@ export async function request(method: string, path: string, body?: any) {
 export const api = {
   login: (body: any) => request("POST", "/auth/login", body),
   getProjectByKey: (key: string) => request("GET", `/projects/by-key/${key}`),
+  getProject: (id: string) => request("GET", `/projects/${id}`),
+  listProjects: (orgId?: string) =>
+    request("GET", orgId ? `/orgs/${orgId}/projects` : "/projects"),
+  createProject: (body: any, orgId?: string) =>
+    request("POST", orgId ? `/orgs/${orgId}/projects` : "/projects", body),
   pullSecrets: (projectId: string, env: string) =>
     request("GET", `/projects/${projectId}/secrets/pull?env=${env}`),
   runSecrets: (projectId: string, env: string) =>
@@ -48,6 +53,8 @@ export const api = {
   bulkUpsertSecrets: (projectId: string, body: any) =>
     request("POST", `/projects/${projectId}/secrets/bulk`, body),
   getMe: () => request("GET", "/auth/me"),
+  listOrgs: () => request("GET", "/orgs"),
+  createOrg: (body: any) => request("POST", "/orgs", body),
 };
 
 export async function apiFetch<T = any>(path: string, options: any = {}): Promise<T> {

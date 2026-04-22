@@ -9,6 +9,7 @@ import pc from "picocolors";
 import {
   saveSession,
   linkProject,
+  setProjectConfig,
   setCurrentProject,
   getProjectConfig,
   getLinkedProjects,
@@ -16,11 +17,186 @@ import {
   ensureDirs,
   deleteSession,
   GLOBAL_CONFIG_DIR,
+  getDefaultEnvironment,
 } from "./src/utils/config";
-import { assertEnvironment } from "./src/utils/environment";
+import type { LinkedProject } from "./src/utils/config";
+import { assertEnvironment, ALLOWED_ENVIRONMENTS } from "./src/utils/environment";
 import { api } from "./src/utils/api";
 
 import { version } from "./package.json";
+
+function printError(message: string, hint?: string) {
+  console.error(pc.red("Error:"), message);
+  if (hint) {
+    console.error(pc.yellow("Hint:"), hint);
+  }
+}
+
+function printSuccess(message: string) {
+  console.log(pc.green(message));
+}
+
+function normalizeProject(project: any) {
+  return {
+    projectId: project.id,
+    projectKey: project.project_key || project.projectKey,
+    name: project.name || project.id,
+    organizationId: project.org_id || project.organizationId,
+  };
+}
+
+async function performLogin(email?: string, password?: string) {
+  p.intro(pc.bgCyan(pc.black(" synkrypt auth ")));
+
+  if (!email) {
+    email = (await p.text({
+      message: "📧 Email:",
+      placeholder: "you@example.com",
+      validate: (value) => {
+        if (!value) return "Email is required";
+        if (!value.includes("@")) return "Invalid email format";
+      },
+    })) as string;
+  }
+
+  if (!password) {
+    password = (await p.password({
+      message: "🔐 Password:",
+      mask: "•",
+      validate: (value) => {
+        if (!value) return "Password is required";
+      },
+    })) as string;
+  }
+
+  if (p.isCancel(email) || p.isCancel(password)) {
+    p.outro("Authentication cancelled.");
+    process.exit(0);
+  }
+
+  const s = p.spinner();
+  s.start("Authenticating with DenV...");
+
+  try {
+    const BASE_URL =
+      process.env.SYNKRYPT_SERVER_URL ||
+      "https://synkrypt.abhilaksharora.com/api";
+    const res = await fetch(`${BASE_URL}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+
+    if (!res.ok) {
+      const body = await res.text();
+      let err = body || `HTTP ${res.status}`;
+      try {
+        const data = JSON.parse(body);
+        if (data.error) err = data.error;
+      } catch {}
+      throw new Error(err);
+    }
+
+    const cookie = res.headers.get("set-cookie");
+    const match = cookie?.match(/synkrypt_session=([^;]+)/);
+    if (!match || !match[1]) throw new Error("No session token returned.");
+
+    saveSession(match[1]);
+    s.stop("Authenticated successfully.");
+    p.outro(pc.green("Welcome back to DenV!"));
+  } catch (err: any) {
+    s.stop("Authentication failed.");
+    p.note(err.message, "Error");
+    p.outro("Please try again or contact support.");
+    throw err;
+  }
+}
+
+function resolveEnvironment(optionsEnv?: string) {
+  const env = optionsEnv || getDefaultEnvironment();
+  if (!env) {
+    printError(
+      "Environment is required for this workspace.",
+      "Use --env or run 'synkrypt init' to set a default environment for this workspace.",
+    );
+    process.exit(1);
+  }
+
+  assertEnvironment(env);
+  return env;
+}
+
+async function resolveProject(projectOption?: string): Promise<LinkedProject> {
+  const linkedProjects = getLinkedProjects();
+
+  if (projectOption) {
+    const linkedMatch = Object.values(linkedProjects).find(
+      (project) => project.projectId === projectOption || project.projectKey === projectOption,
+    );
+    if (linkedMatch) return linkedMatch;
+
+    try {
+      const response = (await api.getProject(projectOption)) as any;
+      return normalizeProject(response.project);
+    } catch {
+      try {
+        const response = (await api.getProjectByKey(projectOption)) as any;
+        return normalizeProject(response.project);
+      } catch (err: any) {
+        printError(
+          `Unable to resolve project '${projectOption}'.`,
+          "Use a linked project with 'synkrypt context list' or link it with 'synkrypt use <projectKey>'.",
+        );
+        process.exit(1);
+      }
+    }
+  }
+
+  return requireProjectConfig();
+}
+
+async function resolveSelectedProject(projectOption?: string) {
+  const project = await resolveProject(projectOption);
+  if (!project) {
+    printError(
+      "No project selected.",
+      "Run 'synkrypt init' to link a project, or use 'synkrypt use <projectKey>' first.",
+    );
+    process.exit(1);
+  }
+  return project;
+}
+
+type ProjectSelection =
+  | LinkedProject
+  | {
+      id: string;
+      name?: string;
+      project_key?: string;
+      projectKey?: string;
+      org_id?: string;
+      organizationId?: string;
+    };
+
+function getProjectId(project: ProjectSelection) {
+  return "projectId" in project ? project.projectId : project.id;
+}
+
+function getProjectKey(project: ProjectSelection) {
+  return "project_key" in project ? project.project_key : project.projectKey;
+}
+
+function getProjectOrganizationId(project: ProjectSelection) {
+  return "org_id" in project ? project.org_id : project.organizationId;
+}
+
+function formatProjectLabel(project: ProjectSelection) {
+  const key = getProjectKey(project);
+  const id = getProjectId(project);
+  const details = [project.name || id, id];
+  if (key) details.push(`key=${key}`);
+  return details.join(" | ");
+}
 
 const program = new Command();
 program
@@ -34,72 +210,217 @@ program
   .option("-e, --email <email>", "User email")
   .option("-p, --password <password>", "User password")
   .action(async (options) => {
-    p.intro(`${pc.bgCyan(pc.black(" synkrypt auth "))}`);
-
-    let email = options.email;
-    let password = options.password;
-
-    if (!email) {
-      email = (await p.text({
-        message: "📧 Email:",
-        placeholder: "you@example.com",
-        validate: (value) => {
-          if (!value) return "Email is required";
-          if (!value.includes("@")) return "Invalid email format";
-        },
-      })) as string;
+    try {
+      await performLogin(options.email, options.password);
+    } catch {
+      process.exit(1);
     }
+  });
 
-    if (!password) {
-      password = (await p.password({
-        message: "🔐 Password:",
-        mask: "•",
-        validate: (value) => {
-          if (!value) return "Password is required";
-        },
-      })) as string;
-    }
-
-    if (p.isCancel(email) || p.isCancel(password)) {
-      p.outro("Authentication cancelled.");
-      process.exit(0);
-    }
-
-    const s = p.spinner();
-    s.start("Authenticating with DenV...");
+program
+  .command("init")
+  .description("Initialize the local Synkrypt workspace and link a project")
+  .option("-e, --email <email>", "User email")
+  .option("-p, --password <password>", "User password")
+  .option("--org <orgId>", "Organization ID to use")
+  .option("--project <project>", "Project ID or project key to link")
+  .option("--env <env>", "Default environment for workspace operations")
+  .action(async (options) => {
+    p.intro(pc.bgCyan(pc.black(" synkrypt init ")));
 
     try {
-      // Login ignores normal session fetching, so we intercept the Set-Cookie token
-      const BASE_URL =
-        process.env.SYNKRYPT_SERVER_URL ||
-        "https://synkrypt.abhilaksharora.com/api";
-      const res = await fetch(`${BASE_URL}/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
+      await performLogin(options.email, options.password);
+      const me = (await api.getMe()) as any;
+      printSuccess(`Authenticated as ${me.user.name} <${me.user.email}>`);
 
-      if (!res.ok) {
-        const body = await res.text();
-        let err = body || `HTTP ${res.status}`;
-        try {
-          const data = JSON.parse(body);
-          if (data.error) err = data.error;
-        } catch {}
-        throw new Error(err);
+      let orgId = options.org;
+      const orgResponse = (await api.listOrgs()) as { orgs?: Array<{ id: string; name: string }> };
+      const orgs = Array.isArray(orgResponse.orgs) ? orgResponse.orgs : [];
+      let selectedOrg: { id: string; name: string } | undefined;
+
+      if (orgId) {
+        selectedOrg = orgs.find((org) => org.id === orgId);
+        if (!selectedOrg) {
+          printError(
+            `Organization '${orgId}' was not found or is not accessible.`,
+            "Use a valid organization ID or run 'synkrypt init' without --org to choose from available organizations.",
+          );
+          process.exit(1);
+        }
+      } else if (orgs.length > 0) {
+        const orgOptions = orgs.map((org) => ({
+          value: org.id,
+          label: `${org.name} (${org.id})`,
+        }));
+        orgOptions.push({
+          value: "__NONE__",
+          label: "Skip org selection and list all accessible projects",
+        });
+
+        const pickedOrg = (await p.select({
+          message: "Select an organization to scope your workspace",
+          options: orgOptions,
+        })) as string;
+
+        if (pickedOrg !== "__NONE__") {
+          selectedOrg = orgs.find((org) => org.id === pickedOrg);
+          orgId = selectedOrg?.id;
+        }
       }
 
-      const cookie = res.headers.get("set-cookie");
-      const match = cookie?.match(/synkrypt_session=([^;]+)/);
-      if (!match || !match[1]) throw new Error("No session token returned.");
+      if (!selectedOrg && orgs.length === 0) {
+        const shouldCreate = await p.confirm({
+          message: "No organizations are available. Create a new organization?",
+          initialValue: true,
+        });
+        if (shouldCreate) {
+          const orgName = (await p.text({
+            message: "Organization name:",
+            validate: (value) => {
+              if (!value) return "Organization name is required.";
+            },
+          })) as string;
+          const createdOrg = (await api.createOrg({ name: orgName })) as any;
+          const newOrg = createdOrg.org as { id: string; name: string };
+          selectedOrg = newOrg;
+          orgId = newOrg.id;
+          printSuccess(`Created organization '${newOrg.name}' (${newOrg.id}).`);
+        }
+      }
 
-      saveSession(match[1]);
-      s.stop("Authenticated successfully.");
-      p.outro(pc.green("Welcome back to DenV!"));
+      const projectsResponse = (await api.listProjects(orgId)) as {
+        projects?: Array<{
+          id: string;
+          name?: string;
+          project_key?: string;
+          projectKey?: string;
+          org_id?: string;
+          organizationId?: string;
+        }>;
+      };
+      const projects = Array.isArray(projectsResponse.projects) ? projectsResponse.projects : [];
+      let selectedProject: ProjectSelection | undefined;
+
+      if (options.project) {
+        selectedProject = await resolveProject(options.project);
+      } else if (projects.length > 0) {
+        const projectOptions = projects.map((project) => ({
+          value: project.id,
+          label: formatProjectLabel(project),
+        }));
+        projectOptions.push({ value: "__CREATE__", label: "Create a new project" });
+
+        const chosenProject = (await p.select({
+          message: "Select a project to link",
+          options: projectOptions,
+        })) as string;
+
+        if (chosenProject === "__CREATE__") {
+          const projectName = (await p.text({
+            message: "New project name:",
+            validate: (value) => {
+              if (!value) return "Project name is required.";
+            },
+          })) as string;
+          const createdProject = (await api.createProject({ name: projectName }, orgId)) as any;
+          const newProject = createdProject.project as ProjectSelection;
+          selectedProject = newProject;
+          printSuccess(`Created project '${newProject.name}' (${getProjectId(newProject)}).`);
+        } else {
+          selectedProject = projects.find((project) => project.id === chosenProject);
+        }
+      } else {
+        const nextAction = (await p.select({
+          message: "No accessible projects were found.",
+          options: [
+            { value: "link", label: "Link an existing project by key" },
+            { value: "create", label: "Create a new project" },
+          ],
+        })) as string;
+
+        if (nextAction === "link") {
+          const projectKey = (await p.text({
+            message: "Project key:",
+            validate: (value) => {
+              if (!value) return "Project key is required.";
+            },
+          })) as string;
+          selectedProject = await resolveProject(projectKey);
+        } else {
+          const projectName = (await p.text({
+            message: "New project name:",
+            validate: (value) => {
+              if (!value) return "Project name is required.";
+            },
+          })) as string;
+          const createdProject = (await api.createProject({ name: projectName }, orgId)) as any;
+          const newProject = createdProject.project as ProjectSelection;
+          selectedProject = newProject;
+          printSuccess(`Created project '${newProject.name}' (${getProjectId(newProject)}).`);
+        }
+      }
+
+      if (!selectedProject) {
+        printError(
+          "Project selection failed.",
+          "Run 'synkrypt init' again with a valid project or use 'synkrypt use <projectKey>'.",
+        );
+        process.exit(1);
+      }
+
+      linkProject({
+        projectId: getProjectId(selectedProject),
+        projectKey: getProjectKey(selectedProject),
+        name: selectedProject.name,
+        organizationId: getProjectOrganizationId(selectedProject),
+      });
+
+      const environment = options.env
+        ? options.env
+        : ((await p.select({
+            message: "Select the default environment for CLI operations",
+            options: ALLOWED_ENVIRONMENTS.map((env) => ({ value: env, label: env })),
+          })) as string);
+      assertEnvironment(environment);
+      setProjectConfig({ defaultEnvironment: environment });
+
+      printSuccess(`Workspace initialized with project '${selectedProject.name}' (${getProjectId(selectedProject)})`);
+      if (selectedOrg) {
+        console.log(`Organization: ${selectedOrg.name} (${selectedOrg.id})`);
+      }
+      console.log(`Default environment: ${environment}`);
+      p.outro("Initialization complete. Run 'synkrypt status' to review the current workspace state.");
     } catch (err: any) {
-      s.stop("Authentication failed.");
-      p.note(err.message, "Error");
-      p.outro("Please try again or contact support.");
+      printError("Initialization failed.", err?.message || "Unexpected error.");
+      process.exit(1);
+    }
+  });
+
+program
+  .command("status")
+  .description("Show current workspace config and selected project")
+  .action(() => {
+    const config = getProjectConfig();
+    if (!config) {
+      console.log("No local Synkrypt workspace configuration found.");
+      console.log("Run 'synkrypt init' or 'synkrypt use <projectKey>' to get started.");
+      return;
+    }
+
+    console.log("Workspace configuration:");
+    console.log(`- Config file: ${path.resolve(".synkrypt/config.json")}`);
+    console.log(`- Default environment: ${config.defaultEnvironment || "not set"}`);
+    if (config.currentProjectId) {
+      const project = config.projects?.[config.currentProjectId];
+      if (project) {
+        console.log(`- Current project: ${project.name || project.projectId} (${project.projectId})`);
+        if (project.projectKey) console.log(`- Project key: ${project.projectKey}`);
+        if (project.organizationId) console.log(`- Organization ID: ${project.organizationId}`);
+      } else {
+        console.log(`- Current project ID: ${config.currentProjectId} (not linked)`);
+      }
+    } else {
+      console.log("- Current project: not selected");
     }
   });
 
@@ -114,25 +435,27 @@ program
         projectKey,
         projectId: data.project.id,
         name: data.project.name,
+        organizationId: data.project.org_id || data.project.organizationId,
       });
 
-      console.log(` Project linked: ${data.project.name}`);
+      printSuccess(`Project linked: ${data.project.name}`);
       console.log(`📂 Current workspace project set to '${data.project.name}' (${data.project.id})`);
     } catch (err: any) {
-      console.error(` Failed to link project: ${err.message}`);
+      printError(`Failed to link project: ${err.message}`, "Verify the project key and your organization membership.");
     }
   });
 
 program
   .command("pull")
   .description("Pull viewable secrets into a local .env file")
-  .requiredOption("-e, --env <env>", "Environment (dev, staging, prod)")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)")
+  .option("-P, --project <project>", "Project ID or project key to use")
   .action(async (options) => {
-    assertEnvironment(options.env);
-    const config = requireProjectConfig();
+    const environment = resolveEnvironment(options.env);
+    const project = await resolveSelectedProject(options.project);
 
     try {
-      const secretsData = (await api.pullSecrets(config.projectId, options.env)) as any;
+      const secretsData = (await api.pullSecrets(project.projectId, environment)) as any;
 
       let lines: string[] = [];
       for (const [key, val] of Object.entries(secretsData.secrets)) {
@@ -152,11 +475,12 @@ program
 program
   .command("push [file]")
   .description("Push local variables into a DenV project environment")
-  .requiredOption("-e, --env <env>", "Environment (dev, staging, prod)")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)")
+  .option("-P, --project <project>", "Project ID or project key to use")
   .option("-p, --personal", "Push as personal secrets (only visible to you)")
   .action(async (file, options) => {
-    assertEnvironment(options.env);
-    const config = requireProjectConfig();
+    const environment = resolveEnvironment(options.env);
+    const project = await resolveSelectedProject(options.project);
     const filePath = file || ".env";
 
     if (!fs.existsSync(filePath)) {
@@ -195,14 +519,14 @@ program
         return;
       }
 
-      await api.bulkUpsertSecrets(config.projectId, {
-        environment: options.env,
+      await api.bulkUpsertSecrets(project.projectId, {
+        environment,
         secrets,
         isPersonal: !!options.personal,
       });
 
       console.log(
-        ` Successfully pushed ${secrets.length} secrets to '${options.env}' environment.`,
+        ` Successfully pushed ${secrets.length} secrets to '${environment}' environment.`,
       );
     } catch (err: any) {
       console.error(` Failed to push secrets: ${err.message}`);
@@ -223,11 +547,12 @@ program
   .action(async () => {
     try {
       const data = (await api.getMe()) as any;
+      const role = data.user.isAdmin ? "Administrator" : "User";
       console.log(`\n👤 ${data.user.name.toUpperCase()} (${data.user.email})`);
-      console.log(`🔑 Role: ${data.user.role}`);
+      console.log(`🔑 Role: ${role}`);
       console.log("───────────────────────────────────\n");
     } catch (err: any) {
-      console.error(` Identification failed: ${err.message}`);
+      printError(`Identification failed: ${err.message}`);
     }
   });
 
@@ -236,14 +561,15 @@ program
   .description(
     "Inject ALL secrets into the process environment and run a command",
   )
-  .requiredOption("-e, --env <env>", "Environment (dev, staging, prod)")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)")
+  .option("-P, --project <project>", "Project ID or project key to use")
   .argument("<cmd...>", "Command to run")
   .action(async (cmdArgs, options) => {
-    assertEnvironment(options.env);
-    const config = requireProjectConfig();
+    const environment = resolveEnvironment(options.env);
+    const project = await resolveSelectedProject(options.project);
 
     try {
-      const secretsData = (await api.runSecrets(config.projectId, options.env)) as any;
+      const secretsData = (await api.runSecrets(project.projectId, environment)) as any;
 
       const injectedEnv = {
         ...process.env,

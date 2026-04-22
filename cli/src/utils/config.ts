@@ -16,6 +16,7 @@ export type LinkedProject = {
 
 export type WorkspaceConfig = {
   currentProjectId?: string;
+  defaultEnvironment?: string;
   projects?: Record<string, LinkedProject>;
 };
 
@@ -108,6 +109,10 @@ export function getLinkedProjects(): Record<string, LinkedProject> {
 
 export function getCurrentProjectId(): string | undefined {
   return getProjectConfig()?.currentProjectId;
+}
+
+export function getDefaultEnvironment(): string | undefined {
+  return getProjectConfig()?.defaultEnvironment;
 }
 
 export function deleteSession() {
