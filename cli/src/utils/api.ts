@@ -4,6 +4,14 @@ const BASE_URL =
 
 import { getSession } from "./config";
 
+async function delay(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableStatus(status: number) {
+  return [429, 502, 503, 504].includes(status);
+}
+
 export async function request(method: string, path: string, body?: any) {
   let token;
   try {
@@ -19,23 +27,48 @@ export async function request(method: string, path: string, body?: any) {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${BASE_URL}${path}`, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const maxRetries = Number(process.env.SYNKRYPT_API_RETRY_COUNT || "2");
+  let attempt = 0;
+  let lastError: any;
 
-  if (!res.ok) {
-    const body = await res.text();
-    let err = body || `HTTP ${res.status}`;
+  while (attempt <= maxRetries) {
+    attempt += 1;
     try {
-      const data = JSON.parse(body);
-      if (data.error) err = data.error;
-    } catch {}
-    throw new Error(err);
+      const res = await fetch(`${BASE_URL}${path}`, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+
+      if (!res.ok) {
+        const bodyText = await res.text();
+        let err = bodyText || `HTTP ${res.status}`;
+        try {
+          const data = JSON.parse(bodyText);
+          if (data.error) err = data.error;
+        } catch {}
+        if (attempt <= maxRetries && isRetryableStatus(res.status)) {
+          await delay(attempt * 250);
+          continue;
+        }
+        throw new Error(err);
+      }
+
+      return res.json();
+    } catch (err: any) {
+      lastError = err;
+      if (attempt > maxRetries) {
+        break;
+      }
+      if (err?.name === "AbortError" || err?.message?.includes("network") || err?.message?.includes("ECONN")) {
+        await delay(attempt * 250);
+        continue;
+      }
+      throw err;
+    }
   }
 
-  return res.json();
+  throw new Error(lastError?.message || "Network request failed.");
 }
 
 export const api = {
@@ -46,6 +79,8 @@ export const api = {
     request("GET", orgId ? `/orgs/${orgId}/projects` : "/projects"),
   createProject: (body: any, orgId?: string) =>
     request("POST", orgId ? `/orgs/${orgId}/projects` : "/projects", body),
+  updateProject: (projectId: string, body: any) =>
+    request("PUT", `/projects/${projectId}`, body),
   pullSecrets: (projectId: string, env: string) =>
     request("GET", `/projects/${projectId}/secrets/pull?env=${env}`),
   runSecrets: (projectId: string, env: string) =>

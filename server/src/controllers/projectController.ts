@@ -62,7 +62,7 @@ export const listProjects = async (req: any, res: Response) => {
     if (req.user.is_platform_admin) {
       if (orgId) {
         result = await pool.query(
-          `SELECT id, name, description, github_repo, project_key, created_by, created_at, org_id
+          `SELECT id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", created_by, created_at, org_id
            FROM projects WHERE org_id = $1 ORDER BY created_at ASC`,
           [orgId]
         );
@@ -75,7 +75,7 @@ export const listProjects = async (req: any, res: Response) => {
     } else {
       if (orgId) {
         result = await pool.query(
-          `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.created_by, p.created_at, p.org_id
+          `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.offline_enabled AS "offlineEnabled", p.created_by, p.created_at, p.org_id
            FROM projects p
            JOIN project_members pm ON pm.project_id = p.id
            WHERE pm.user_id = $1 AND p.org_id = $2 AND (pm.expires_at IS NULL OR pm.expires_at > now())
@@ -84,7 +84,7 @@ export const listProjects = async (req: any, res: Response) => {
         );
       } else {
         result = await pool.query(
-          `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.created_by, p.created_at, p.org_id
+          `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.offline_enabled AS "offlineEnabled", p.created_by, p.created_at, p.org_id
            FROM projects p
            JOIN project_members pm ON pm.project_id = p.id
            WHERE pm.user_id = $1 AND (pm.expires_at IS NULL OR pm.expires_at > now())
@@ -123,7 +123,7 @@ export const createProject = async (req: any, res: Response) => {
     const result = await pool.query(
       `INSERT INTO projects (name, description, github_repo, project_key, master_key, created_by, org_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, name, description, github_repo, project_key, created_by, created_at, org_id`,
+       RETURNING id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", created_by, created_at, org_id`,
       [
         name,
         description ?? null,
@@ -161,7 +161,7 @@ export const getProject = async (req: any, res: Response) => {
   const { id } = req.params;
   try {
     const projectResult = await pool.query(
-      `SELECT id, name, description, github_repo, project_key, created_by, created_at
+      `SELECT id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", created_by, created_at
        FROM projects WHERE id = $1`,
       [id],
     );
@@ -197,7 +197,7 @@ export const getProject = async (req: any, res: Response) => {
 // PUT /projects/:id
 export const updateProject = async (req: any, res: Response) => {
   const { id } = req.params;
-  const { name, description, github_repo } = req.body;
+  const { name, description, github_repo, offlineEnabled } = req.body;
   try {
     const projectCheck = await pool.query(
       "SELECT created_by FROM projects WHERE id = $1",
@@ -221,10 +221,11 @@ export const updateProject = async (req: any, res: Response) => {
       `UPDATE projects SET
          name = COALESCE($1, name),
          description = COALESCE($2, description),
-         github_repo = COALESCE($3, github_repo)
-       WHERE id = $4
-       RETURNING id, name, description, github_repo, project_key`,
-      [name ?? null, description ?? null, github_repo ?? null, id],
+         github_repo = COALESCE($3, github_repo),
+         offline_enabled = COALESCE($4, offline_enabled)
+       WHERE id = $5
+       RETURNING id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled"`,
+      [name ?? null, description ?? null, github_repo ?? null, offlineEnabled ?? null, id],
     );
     if (!result.rows.length) {
       logger.warn({ projectId: id }, "Project update failed: Not found");

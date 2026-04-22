@@ -14,11 +14,13 @@ import {
   getProjectConfig,
   getLinkedProjects,
   requireProjectConfig,
+  setProjectOfflineEnabled,
   ensureDirs,
   deleteSession,
   GLOBAL_CONFIG_DIR,
   getDefaultEnvironment,
 } from "./src/utils/config";
+import { loadSecretCache, saveSecretCache, clearSecretCache } from "./src/utils/secretCache";
 import type { LinkedProject } from "./src/utils/config";
 import { assertEnvironment, ALLOWED_ENVIRONMENTS } from "./src/utils/environment";
 import { api } from "./src/utils/api";
@@ -42,7 +44,13 @@ function normalizeProject(project: any) {
     projectKey: project.project_key || project.projectKey,
     name: project.name || project.id,
     organizationId: project.org_id || project.organizationId,
+    offlineEnabled: project.offline_enabled ?? project.offlineEnabled ?? false,
   };
+}
+
+function getProjectOfflineEnabled(project: ProjectSelection) {
+  if ("offlineEnabled" in project) return project.offlineEnabled ?? false;
+  return false;
 }
 
 async function performLogin(email?: string, password?: string) {
@@ -416,6 +424,7 @@ program
         console.log(`- Current project: ${project.name || project.projectId} (${project.projectId})`);
         if (project.projectKey) console.log(`- Project key: ${project.projectKey}`);
         if (project.organizationId) console.log(`- Organization ID: ${project.organizationId}`);
+        console.log(`- Offline cache support: ${project.offlineEnabled ? "enabled" : "disabled"}`);
       } else {
         console.log(`- Current project ID: ${config.currentProjectId} (not linked)`);
       }
@@ -436,6 +445,7 @@ program
         projectId: data.project.id,
         name: data.project.name,
         organizationId: data.project.org_id || data.project.organizationId,
+        offlineEnabled: data.project.offlineEnabled ?? data.project.offline_enabled ?? false,
       });
 
       printSuccess(`Project linked: ${data.project.name}`);
@@ -450,24 +460,50 @@ program
   .description("Pull viewable secrets into a local .env file")
   .option("-e, --env <env>", "Environment (dev, staging, prod)")
   .option("-P, --project <project>", "Project ID or project key to use")
+  .option("--offline", "Use local cached secrets only")
   .action(async (options) => {
     const environment = resolveEnvironment(options.env);
     const project = await resolveSelectedProject(options.project);
+    const offlineEnabled = getProjectOfflineEnabled(project);
+    const cached = offlineEnabled ? loadSecretCache(project.projectId, environment) : null;
+
+    if (options.offline && !offlineEnabled) {
+      console.error(" Offline cache support is disabled for this project.");
+      process.exit(1);
+    }
 
     try {
-      const secretsData = (await api.pullSecrets(project.projectId, environment)) as any;
-
-      let lines: string[] = [];
-      for (const [key, val] of Object.entries(secretsData.secrets)) {
-        lines.push(`${key}=${val}`);
+      if (options.offline) {
+        if (!cached) {
+          throw new Error("No offline cache available for this project and environment.");
+        }
+        const lines = Object.entries(cached.secrets).map(([key, val]) => `${key}=${val}`);
+        fs.writeFileSync(".env", lines.join("\n") + "\n");
+        console.log(` Wrote ${lines.length} cached secrets to .env`);
+        console.log(" Offline cache used. Run 'synkrypt pull' without --offline to refresh from the server.");
+        return;
       }
 
+      const secretsData = (await api.pullSecrets(project.projectId, environment)) as any;
+      if (offlineEnabled) {
+        saveSecretCache(project.projectId, environment, secretsData.secrets);
+      }
+
+      const lines = Object.entries(secretsData.secrets).map(([key, val]) => `${key}=${val}`);
       fs.writeFileSync(".env", lines.join("\n") + "\n");
       console.log(` Wrote ${lines.length} viewable secrets to .env`);
       console.log(
         `⚠️  Note: Restricted secrets (can_view=false) are omitted. Use 'run' to inject them.`,
       );
     } catch (err: any) {
+      if (offlineEnabled && cached) {
+        console.warn("Server unavailable — falling back to local offline cache.");
+        const lines = Object.entries(cached.secrets).map(([key, val]) => `${key}=${val}`);
+        fs.writeFileSync(".env", lines.join("\n") + "\n");
+        console.log(` Wrote ${lines.length} cached secrets to .env`);
+        console.log(" Offline cache used because the server request failed.");
+        return;
+      }
       console.error(` Failed to pull secrets: ${err.message}`);
     }
   });
@@ -591,17 +627,51 @@ program
   )
   .option("-e, --env <env>", "Environment (dev, staging, prod)")
   .option("-P, --project <project>", "Project ID or project key to use")
+  .option("--offline", "Use local cached secrets only")
   .option("--inherit-env", "Retain the current shell environment in addition to injected secrets")
   .option("--shell", "Execute the command through a shell (less secure)")
   .argument("<cmd...>", "Command to run")
   .action(async (cmdArgs, options) => {
     const environment = resolveEnvironment(options.env);
     const project = await resolveSelectedProject(options.project);
+    const offlineEnabled = getProjectOfflineEnabled(project);
+    const cached = offlineEnabled ? loadSecretCache(project.projectId, environment) : null;
+
+    if (options.offline && !offlineEnabled) {
+      console.error(" Offline cache support is disabled for this project.");
+      process.exit(1);
+    }
+
+    if (cmdArgs.length === 0) {
+      console.error(" No command provided");
+      process.exit(1);
+    }
 
     try {
-      const secretsData = (await api.runSecrets(project.projectId, environment)) as any;
-      const environmentSecrets: Record<string, string> = {};
+      let secretsData: any;
+      if (options.offline) {
+        if (!cached) {
+          throw new Error("No offline cache available for this project and environment.");
+        }
+        secretsData = { secrets: cached.secrets, restrictedValues: cached.restrictedValues || [] };
+        console.log("Using offline cache for command injection.");
+      } else {
+        try {
+          secretsData = (await api.runSecrets(project.projectId, environment)) as any;
+          if (offlineEnabled) {
+            saveSecretCache(project.projectId, environment, secretsData.secrets, secretsData.restrictedValues || []);
+          }
+        } catch (err: any) {
+          if (offlineEnabled && cached) {
+            console.warn("Server unavailable — falling back to local offline cache.");
+            secretsData = { secrets: cached.secrets, restrictedValues: cached.restrictedValues || [] };
+          } else {
+            throw err;
+          }
+        }
+      }
 
+      const environmentSecrets: Record<string, string> = {};
       for (const [key, secret] of Object.entries(secretsData.secrets)) {
         environmentSecrets[key] = secret as string;
       }
@@ -697,6 +767,42 @@ contextCommand
   .action(() => {
     const project = requireProjectConfig();
     console.log(`Current project: ${project.name || project.projectId} (${project.projectId})`);
+  });
+
+contextCommand
+  .command("offline <action>")
+  .description("Manage per-project offline secret cache support")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)")
+  .action(async (action, options) => {
+    const project = requireProjectConfig();
+    const projectId = project.projectId;
+    const environment = action === "clear-cache" ? resolveEnvironment(options.env) : undefined;
+
+    if (action === "status") {
+      console.log(`Offline support is ${getProjectOfflineEnabled(project) ? "enabled" : "disabled"} for project ${projectId}.`);
+      return;
+    }
+
+    if (action === "clear-cache") {
+      if (!environment) return;
+      clearSecretCache(projectId, environment);
+      console.log(`Cleared offline secret cache for ${environment}.`);
+      return;
+    }
+
+    if (action !== "enable" && action !== "disable") {
+      console.error("Invalid offline action. Use enable, disable, status, or clear-cache.");
+      process.exit(1);
+    }
+
+    try {
+      const enabled = action === "enable";
+      await api.updateProject(projectId, { offlineEnabled: enabled });
+      setProjectOfflineEnabled(projectId, enabled);
+      console.log(`Offline secret cache support ${enabled ? "enabled" : "disabled"} for project ${projectId}.`);
+    } catch (err: any) {
+      console.error(` Failed to update offline policy: ${err.message}`);
+    }
   });
 
 program

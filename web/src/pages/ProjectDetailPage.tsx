@@ -77,7 +77,7 @@ export default function ProjectDetailPage() {
   const [isSearching, setIsSearching] = useState(false);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settingsForm, setSettingsForm] = useState({ name: '', description: '', github_repo: '' });
+  const [settingsForm, setSettingsForm] = useState({ name: '', description: '', github_repo: '', offlineEnabled: false });
 
   useEffect(() => {
     if (id) {
@@ -90,7 +90,12 @@ export default function ProjectDetailPage() {
     try {
       const pData = await api.getProject(id!) as any;
       setProject(pData.project);
-      setSettingsForm({ name: pData.project.name, description: pData.project.description || '', github_repo: pData.project.github_repo || '' });
+      setSettingsForm({
+        name: pData.project.name,
+        description: pData.project.description || '',
+        github_repo: pData.project.github_repo || '',
+        offlineEnabled: pData.project.offlineEnabled ?? pData.project.offline_enabled ?? false,
+      });
       setProjectMembers(pData.members || []);
       const sData = await api.listSecrets(id!, env) as any;
       setSecrets(sData.secrets);
@@ -869,7 +874,17 @@ export default function ProjectDetailPage() {
                 <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Description</Label>
                 <Input className="h-9 rounded-lg bg-muted/30 border-border px-4 text-sm" value={settingsForm.description} onChange={e => setSettingsForm({ ...settingsForm, description: e.target.value })} />
               </div>
-              
+              <div className="space-y-1.5">
+                <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">GitHub Repository</Label>
+                <Input className="h-9 rounded-lg bg-muted/30 border-border px-4 text-sm" value={settingsForm.github_repo} onChange={e => setSettingsForm({ ...settingsForm, github_repo: e.target.value })} />
+              </div>
+              <div className="flex items-center justify-between p-4 rounded-xl bg-muted/10 border border-border">
+                <div>
+                  <div className="text-sm font-bold uppercase tracking-widest text-muted-foreground mb-1">Offline Secret Cache</div>
+                  <p className="text-xs text-muted-foreground">Allow this project to retain encrypted secrets locally for offline CLI workflows.</p>
+                </div>
+                <Switch checked={settingsForm.offlineEnabled} onCheckedChange={(checked) => setSettingsForm({ ...settingsForm, offlineEnabled: checked })} />
+              </div>
               <div className="p-4 rounded-xl bg-primary/5 border border-primary/10">
                  <h4 className="text-sm font-bold uppercase tracking-widest text-primary mb-3 flex items-center gap-2"><Activity size={12} /> Security Webhooks</h4>
                  <Button type="button" variant="outline" className="w-full rounded-lg border-primary/20 bg-background text-primary font-bold h-9 text-xs" onClick={() => { setIsSettingsOpen(false); setIsWebhookOpen(true); }}>

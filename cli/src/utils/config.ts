@@ -13,6 +13,7 @@ export type LinkedProject = {
   projectKey?: string;
   name?: string;
   organizationId?: string;
+  offlineEnabled?: boolean;
 };
 
 export type WorkspaceConfig = {
@@ -65,8 +66,7 @@ export function getSession(): string {
   if (envToken) return envToken;
 
   if (!fs.existsSync(SESSION_FILE)) {
-    console.error(" Not logged in. Run 'synkrypt login' first.");
-    process.exit(1);
+    throw new Error("Not logged in. Run 'synkrypt login' first.");
   }
 
   setSecureMode(SESSION_FILE);
@@ -87,8 +87,7 @@ export function getIdentity() {
 export function getUsablePrivateKey() {
   const identity = getIdentity();
   if (!identity?.privateKey) {
-    console.error(" Private key not found. Please log in again.");
-    process.exit(1);
+    throw new Error("Private key not found. Please log in again.");
   }
   return identity.privateKey;
 }
@@ -98,10 +97,7 @@ export function getProjectConfig(): WorkspaceConfig | null {
   try {
     return JSON.parse(fs.readFileSync(PROJECT_CONFIG, "utf8"));
   } catch (err: any) {
-    console.error(
-      `Failed to read workspace config at ${PROJECT_CONFIG}: ${err.message}`,
-    );
-    process.exit(1);
+    throw new Error(`Failed to read workspace config at ${PROJECT_CONFIG}: ${err.message}`);
   }
 }
 
@@ -132,13 +128,30 @@ export function linkProject(project: LinkedProject) {
   });
 }
 
+export function setProjectOfflineEnabled(projectId: string, offlineEnabled: boolean) {
+  const config = getProjectConfig();
+  if (!config?.projects?.[projectId]) {
+    throw new Error(
+      `Project '${projectId}' is not linked. Use 'synkrypt context list' or 'synkrypt use <projectKey>' first.`,
+    );
+  }
+
+  setProjectConfig({
+    projects: {
+      [projectId]: {
+        ...config.projects[projectId],
+        offlineEnabled,
+      },
+    },
+  });
+}
+
 export function setCurrentProject(projectId: string) {
   const config = getProjectConfig();
   if (!config?.projects?.[projectId]) {
-    console.error(
-      ` Project '${projectId}' is not linked. Use 'synkrypt use <projectKey>' to add it first or 'synkrypt context list' to view linked projects.`,
+    throw new Error(
+      `Project '${projectId}' is not linked. Use 'synkrypt use <projectKey>' to add it first or 'synkrypt context list' to view linked projects.`,
     );
-    process.exit(1);
   }
   setProjectConfig({ currentProjectId: projectId });
 }
@@ -162,18 +175,16 @@ export function deleteSession() {
 export function requireProjectConfig() {
   const config = getProjectConfig();
   if (!config?.currentProjectId) {
-    console.error(
+    throw new Error(
       "Project not configured. Run 'synkrypt use <projectKey>' to link a project or 'synkrypt context use <projectId>' to select a linked project.",
     );
-    process.exit(1);
   }
 
   const project = config.projects?.[config.currentProjectId];
   if (!project) {
-    console.error(
+    throw new Error(
       "The selected project is missing from workspace config. Run 'synkrypt context list' to inspect linked projects.",
     );
-    process.exit(1);
   }
   return project;
 }

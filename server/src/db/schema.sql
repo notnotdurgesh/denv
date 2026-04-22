@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS projects (
     github_repo  TEXT,
     project_key  TEXT NOT NULL UNIQUE,
     master_key   TEXT NOT NULL, -- AES key for project-level secrets
+    offline_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     org_id       UUID REFERENCES organizations(id) ON DELETE CASCADE,
     created_by   UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at   TIMESTAMPTZ DEFAULT now()

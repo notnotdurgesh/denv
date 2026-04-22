@@ -17,6 +17,9 @@ const migrate = async () => {
         IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='projects' AND column_name='org_id') THEN
           ALTER TABLE projects ADD COLUMN org_id UUID REFERENCES organizations(id) ON DELETE CASCADE;
         END IF;
+        IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='projects' AND column_name='offline_enabled') THEN
+          ALTER TABLE projects ADD COLUMN offline_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+        END IF;
       END $$;
     `);
 
