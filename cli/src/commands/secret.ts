@@ -19,24 +19,28 @@ type SecretEntry = {
 };
 
 type SecretsResponse = {
-  secrets: Record<string, SecretEntry>;
+  secrets: Record<string, SecretEntry | string>;
   encryptedProjectKey: string | null;
-  secretPermissions?: Record<string, Array<{
-    userId: string;
-    canRead: boolean;
-    canWrite: boolean;
-    publicKey: string;
-  }>>;
+};
+
+// Shape returned by GET /projects/:id and GET /projects/:id/members
+type ProjectMember = {
+  id: string;              // user UUID — NOT userId
+  email: string;
+  name: string;
+  publicKey: string;
+  environments: string[];
+  encryptedProjectKey: string | null;
+  expires_at: string | null;
 };
 
 type ProjectMembersResponse = {
-  organizationId: string;
-  members: Array<{
-    userId: string;
-    role: string;
-    ruleTemplateId: string | null;
-    publicKey: string;
-  }>;
+  project: { id: string; name: string };
+  members: ProjectMember[];
+};
+
+type MeResponse = {
+  user: { id: string; email: string; name: string };
 };
 
 function parseCsv(value?: string) {
@@ -51,38 +55,25 @@ function parseCsv(value?: string) {
   );
 }
 
-type OrganizationMembersResponse = {
-  members: Array<{
-    userId: string;
-    role: string;
-  }>;
-};
-
 export function buildSecretKeyGrants(
-  members: ProjectMembersResponse["members"],
+  members: ProjectMember[],
   secretKey: string,
   readUsers?: Set<string> | null,
   writeUsers?: Set<string> | null
 ) {
   return members
     .filter((member) => {
-      const isAdmin = ["project_admin", "project_maintainer"].includes(member.role);
-      if (isAdmin) {
-        return true;
-      }
-      if (!readUsers && !writeUsers) {
-        return true;
-      }
-      return Boolean(readUsers?.has(member.userId) || writeUsers?.has(member.userId));
+      if (!readUsers && !writeUsers) return true;
+      return Boolean(readUsers?.has(member.id) || writeUsers?.has(member.id));
     })
     .map((member) => {
-      const isAdmin = ["project_admin", "project_maintainer"].includes(member.role);
-      const canRead = isAdmin || !readUsers || readUsers.has(member.userId) || Boolean(writeUsers?.has(member.userId));
-      const canWrite = isAdmin || !writeUsers ? canRead : writeUsers.has(member.userId);
-
+      const canRead = !readUsers || readUsers.has(member.id) || Boolean(writeUsers?.has(member.id));
+      const canWrite = !writeUsers ? canRead : writeUsers.has(member.id);
       return {
-        userId: member.userId,
-        encryptedSecretKey: encryptAsymmetric(member.publicKey, secretKey),
+        userId: member.id,
+        // CRITICAL FIX: Arguments were swapped — encryptAsymmetric(plaintext, publicKeyPem).
+        // member.publicKey is the RSA public key (PEM); secretKey is the AES key to encrypt.
+        encryptedSecretKey: encryptAsymmetric(secretKey, member.publicKey),
         canRead,
         canWrite,
       };
@@ -96,26 +87,37 @@ export async function setSecretCommand(
   const config = requireProjectConfig();
   const projectId = config.projectId;
   const privateKey = getUsablePrivateKey();
-  const [key, value] = keyValuePair.split("=");
+
+  // Fix: split on first '=' only — values may contain '=' (base64, URLs, etc.)
+  const firstEq = keyValuePair.indexOf('=');
+  if (firstEq === -1) {
+    console.error(" Invalid format. Use KEY=VALUE");
+    process.exit(1);
+  }
+  const key = keyValuePair.slice(0, firstEq);
+  const value = keyValuePair.slice(firstEq + 1);
+
   const environment = options.env || "dev";
   assertEnvironment(environment);
 
-  if (!key || !value) {
+  if (!key.trim() || value === undefined) {
     console.error(" Invalid format. Use KEY=VALUE");
     process.exit(1);
   }
 
   try {
-    const members = await apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`);
+    // GET /projects/:id/members returns { project, members }
+    const membersData = await apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`);
+    const members = membersData.members;
     const readUsers = parseCsv(options.readUsers);
     const writeUsers = parseCsv(options.writeUsers);
     const secretKey = crypto.randomBytes(32).toString("hex");
     const encryptedValue = encryptSymmetric(value, secretKey);
-    const grants = buildSecretKeyGrants(members.members, secretKey, readUsers, writeUsers);
+    const grants = buildSecretKeyGrants(members, secretKey, readUsers, writeUsers);
 
-    await apiFetch("/secrets", {
+    await apiFetch(`/projects/${projectId}/secrets`, {
       method: "POST",
-      body: JSON.stringify({ projectId, key, encryptedValue, environment, secretKeyGrants: grants }),
+      body: JSON.stringify({ key, encryptedValue, environment, secretKeyGrants: grants }),
     });
 
     console.log(` Secret '${key}' stored in '${environment}'`);
@@ -124,11 +126,20 @@ export async function setSecretCommand(
   }
 }
 
+
 export async function setOrganizationSecretCommand(
   keyValuePair: string,
-  options: { org: string; env: string; readUsers?: string; writeUsers?: string }
+  options: { org: string; env: string; project?: string; readUsers?: string; writeUsers?: string }
 ) {
-  const [key, value] = keyValuePair.split("=");
+  // Fix: split on first '=' only
+  const firstEq = keyValuePair.indexOf('=');
+  if (firstEq === -1) {
+    console.error(" Invalid format. Use KEY=VALUE");
+    process.exit(1);
+  }
+  const key = keyValuePair.slice(0, firstEq);
+  const value = keyValuePair.slice(firstEq + 1);
+
   const environment = options.env || "dev";
   assertEnvironment(environment);
 
@@ -137,53 +148,40 @@ export async function setOrganizationSecretCommand(
     process.exit(1);
   }
 
-  if (!key || !value) {
+  if (!key.trim() || value === undefined) {
     console.error(" Invalid format. Use KEY=VALUE");
     process.exit(1);
   }
 
-  try {
-    const members = await apiFetch<OrganizationMembersResponse>(`/organizations/${options.org}/members`);
+  // Organization-level secrets are stored in a project within the org.
+  // There is no /orgs/:id/secrets endpoint — secrets always belong to a project.
+  if (!options.project) {
+    console.error(" Organization secrets must be stored in a project. Use --project <projectId> to specify which project.");
+    console.error(" Tip: Use 'synkrypt secret set KEY=VALUE --env <env>' when inside a linked project directory.");
+    process.exit(1);
+  }
 
+  const projectId = options.project;
+
+  try {
+    const membersData = await apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`);
+    const members = membersData.members;
     const readUsers = parseCsv(options.readUsers);
     const writeUsers = parseCsv(options.writeUsers);
     const secretKey = crypto.randomBytes(32).toString("hex");
     const encryptedValue = encryptSymmetric(value, secretKey);
+    const grants = buildSecretKeyGrants(members, secretKey, readUsers, writeUsers);
 
-    const publicKeys = new Map<string, string>();
-    for (const orgMember of members.members) {
-      const user = await apiFetch<{ id: string; publicKey: string }>(`/users/${orgMember.userId}`);
-      publicKeys.set(user.id, user.publicKey);
-    }
-
-    const grants = members.members
-      .filter((member) => {
-        if (!readUsers && !writeUsers) return true;
-        return Boolean(readUsers?.has(member.userId) || writeUsers?.has(member.userId));
-      })
-      .map((member) => ({
-        userId: member.userId,
-        encryptedSecretKey: encryptAsymmetric(publicKeys.get(member.userId)!, secretKey),
-        canRead: !readUsers || readUsers.has(member.userId) || Boolean(writeUsers?.has(member.userId)),
-        canWrite: !writeUsers ? true : writeUsers.has(member.userId),
-      }));
-
-    await apiFetch("/secrets", {
+    await apiFetch(`/projects/${projectId}/secrets`, {
       method: "POST",
-      body: JSON.stringify({
-        organizationId: options.org,
-        scope: "organization",
-        key,
-        encryptedValue,
-        environment,
-        secretKeyGrants: grants,
-      }),
+      body: JSON.stringify({ key, encryptedValue, environment, secretKeyGrants: grants }),
     });
-    console.log(` Organization secret '${key}' stored in '${environment}' for ${options.org}`);
+    console.log(` Secret '${key}' stored in project '${projectId}' environment '${environment}'`);
   } catch (err: any) {
-    console.error(` Failed to store organization secret: ${err.message}`);
+    console.error(` Failed to store secret: ${err.message}`);
   }
 }
+
 
 export async function updateSecretPermissionsCommand(
   key: string,
@@ -196,37 +194,47 @@ export async function updateSecretPermissionsCommand(
   assertEnvironment(environment);
 
   try {
-    const [members, data] = await Promise.all([
+    const [projectData, listData, meData] = await Promise.all([
       apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`),
-      apiFetch<SecretsResponse>(`/secrets?projectId=${projectId}&environment=${environment}&includePermissions=true`),
+      // listSecrets returns { secrets: Record<key, SecretEntry | string> }
+      apiFetch<SecretsResponse>(`/projects/${projectId}/secrets?env=${environment}`),
+      apiFetch<MeResponse>('/auth/me'),
     ]);
 
-    const secret = data.secrets[key];
-    if (!secret) {
+    const secretEntry = listData.secrets[key];
+    if (!secretEntry) {
       throw new Error(`Secret '${key}' not found in '${environment}'`);
     }
 
-    const projectKey = data.encryptedProjectKey
-      ? decryptAsymmetric(privateKey, data.encryptedProjectKey)
+    const currentUserId = meData.user?.id;
+    const currentUserMember = projectData.members.find((m) => m.id === currentUserId);
+    const encryptedProjectKey = currentUserMember?.encryptedProjectKey ?? null;
+    const projectKey = encryptedProjectKey
+      ? decryptAsymmetric(privateKey, encryptedProjectKey)
       : null;
-    const currentSecretKey = secret.encryptedSecretKey
-      ? decryptAsymmetric(privateKey, secret.encryptedSecretKey)
-      : projectKey;
+
+    const currentSecretKey =
+      typeof secretEntry !== 'string' && secretEntry.encryptedSecretKey
+        ? decryptAsymmetric(privateKey, secretEntry.encryptedSecretKey)
+        : projectKey;
     if (!currentSecretKey) {
       throw new Error(`Missing decryptable key material for secret '${key}'`);
     }
-    const plaintext = decryptSymmetric(secret.encryptedValue, currentSecretKey);
+
+    const plaintext =
+      typeof secretEntry === 'string'
+        ? secretEntry
+        : decryptSymmetric(secretEntry.encryptedValue, currentSecretKey);
 
     const readUsers = parseCsv(options.readUsers);
     const writeUsers = parseCsv(options.writeUsers);
     const newSecretKey = crypto.randomBytes(32).toString("hex");
     const encryptedValue = encryptSymmetric(plaintext, newSecretKey);
-    const secretKeyGrants = buildSecretKeyGrants(members.members, newSecretKey, readUsers, writeUsers);
+    const secretKeyGrants = buildSecretKeyGrants(projectData.members, newSecretKey, readUsers, writeUsers);
 
-    await apiFetch("/secrets", {
+    await apiFetch(`/projects/${projectId}/secrets`, {
       method: "POST",
       body: JSON.stringify({
-        projectId,
         key,
         environment,
         encryptedValue,
@@ -240,6 +248,7 @@ export async function updateSecretPermissionsCommand(
   }
 }
 
+
 export async function pullSecretsCommand(options: { env: string }) {
   const config = requireProjectConfig();
   const projectId = config.projectId;
@@ -248,27 +257,46 @@ export async function pullSecretsCommand(options: { env: string }) {
   assertEnvironment(environment);
 
   try {
-    const data = await apiFetch<SecretsResponse>(`/secrets?projectId=${projectId}&environment=${environment}`);
-    const projectKey = data.encryptedProjectKey ? decryptAsymmetric(privateKey, data.encryptedProjectKey) : null;
-    
+    // GET /projects/:id/secrets/pull returns { secrets: Record<key, SecretEntry | string> }
+    // GET /projects/:id/members returns { project, members }
+    const [data, projectData, meData] = await Promise.all([
+      apiFetch<SecretsResponse>(`/projects/${projectId}/secrets/pull?env=${environment}`),
+      apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`),
+      apiFetch<MeResponse>('/auth/me')
+    ]);
+
+    const currentUserId = meData.user?.id;
+    const currentUserMember = projectData.members.find((m) => m.id === currentUserId);
+    const encryptedProjectKey = currentUserMember?.encryptedProjectKey ?? null;
+    const projectKey = encryptedProjectKey ? decryptAsymmetric(privateKey, encryptedProjectKey) : null;
+
     let envContent = "";
     for (const [key, secret] of Object.entries(data.secrets)) {
+      if (typeof secret === 'string') {
+        envContent += `${key}=${secret}\n`;
+        continue;
+      }
+
       const decryptedKey = secret.encryptedSecretKey
         ? decryptAsymmetric(privateKey, secret.encryptedSecretKey)
         : projectKey;
       if (!decryptedKey) {
-        throw new Error(`Missing decryptable key material for secret '${key}'`);
+        console.warn(` Warning: Skipping '${key}' — no decryptable key material.`);
+        continue;
       }
       const value = decryptSymmetric(secret.encryptedValue, decryptedKey);
-      envContent += `${key}=${value}\n`;
+      // Escape newlines in values so .env file is valid
+      const safeValue = value.includes('\n') ? JSON.stringify(value) : value;
+      envContent += `${key}=${safeValue}\n`;
     }
 
-    fs.writeFileSync(".env", envContent);
-    console.log(` .env file created for '${environment}'`);
+    fs.writeFileSync(".env", envContent, { mode: 0o600 });
+    console.log(` .env written for '${environment}' (${Object.keys(data.secrets).length} secret(s))`);
   } catch (err: any) {
     console.error(` Failed to pull secrets: ${err.message}`);
   }
 }
+
 
 export async function migrateLegacySecretsCommand(options: { env?: string; all?: boolean }) {
   const config = requireProjectConfig();
@@ -284,35 +312,47 @@ export async function migrateLegacySecretsCommand(options: { env?: string; all?:
   }
 
   try {
-    const members = await apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`);
+    const [projectData, meData] = await Promise.all([
+      apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`),
+      apiFetch<MeResponse>('/auth/me')
+    ]);
+    const currentUserId = meData.user?.id;
+    const currentUserMember = projectData.members.find((m) => m.id === currentUserId);
+    const encryptedProjectKey = currentUserMember?.encryptedProjectKey ?? null;
+
     let migratedCount = 0;
 
     for (const environment of environments) {
       const data = await apiFetch<SecretsResponse>(
-        `/secrets?projectId=${projectId}&environment=${environment}&includePermissions=true`
+        `/projects/${projectId}/secrets/pull?env=${environment}`
       );
-      const projectKey = data.encryptedProjectKey
-        ? decryptAsymmetric(privateKey, data.encryptedProjectKey)
+      
+      const projectKey = encryptedProjectKey
+        ? decryptAsymmetric(privateKey, encryptedProjectKey)
         : null;
 
       for (const [key, secret] of Object.entries(data.secrets)) {
-        if (secret.hasSecretGrants) {
+        if (typeof secret === 'object' && secret.hasSecretGrants) {
           continue;
         }
 
-        if (!projectKey) {
-          throw new Error(`Missing project key for legacy secret '${key}'`);
+        let plaintext: string;
+        if (typeof secret === 'string') {
+          plaintext = secret;
+        } else {
+          if (!projectKey) {
+            console.warn(` Warning: Skipping legacy secret '${key}' — no project key available.`);
+            continue;
+          }
+          plaintext = decryptSymmetric(secret.encryptedValue, projectKey);
         }
-
-        const plaintext = decryptSymmetric(secret.encryptedValue, projectKey);
         const secretKey = crypto.randomBytes(32).toString("hex");
         const encryptedValue = encryptSymmetric(plaintext, secretKey);
-        const secretKeyGrants = buildSecretKeyGrants(members.members, secretKey, null, null);
+        const secretKeyGrants = buildSecretKeyGrants(projectData.members, secretKey, null, null);
 
-        await apiFetch("/secrets", {
+        await apiFetch(`/projects/${projectId}/secrets`, {
           method: "POST",
           body: JSON.stringify({
-            projectId,
             key,
             environment,
             encryptedValue,
@@ -329,3 +369,4 @@ export async function migrateLegacySecretsCommand(options: { env?: string; all?:
     console.error(` Failed to migrate legacy secrets: ${err.message}`);
   }
 }
+

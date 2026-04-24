@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
-import pool, { logAudit } from '../db/db';
-import { decryptMasterKey } from './projectController';
+import { query, logAudit, pool } from '../db/db';
 import { notifyRestrictedAccess } from '../utils/notifier';
 import logger from '../utils/logger';
 import {
@@ -11,23 +10,38 @@ import {
   type CachedSecretRow,
 } from '../utils/secretCache';
 
-// ── AES-256-GCM helpers ─────────────────────────────────────────────────────
+// MED-10: Canonical environment allowlist — validated at every entry point.
+const VALID_ENVS = new Set(['dev', 'staging', 'prod']);
 
-function encrypt(plaintext: string, masterKeyHex: string) {
-  const key = Buffer.from(masterKeyHex, 'hex');
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const content = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return { iv: iv.toString('hex'), content: content.toString('hex'), tag: tag.toString('hex') };
+// SILENT-01 FIX: Debounce last_active_at UPDATE to prevent fire-and-forget DB writes
+// on every secret read. Track (userId, projectId) → last update timestamp.
+const lastActiveUpdateCache = new Map<string, number>();
+const LAST_ACTIVE_DEBOUNCE_MS = 5 * 60 * 1000; // 5 minutes
+
+// HARD-02 FIX: Validate metadata schema to prevent injection of malformed JSON
+// or unexpected structures that could cause downstream issues.
+function validateMetadata(metadata: any): boolean {
+  if (metadata === null || metadata === undefined) return true;
+  if (typeof metadata !== 'object' || Array.isArray(metadata)) return false;
+  // Ensure all keys are strings and values are JSON-serializable primitives
+  for (const [key, value] of Object.entries(metadata)) {
+    if (typeof key !== 'string') return false;
+    if (value !== null && typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean' && typeof value !== 'object') {
+      return false;
+    }
+    // Reject nested objects deeper than 2 levels to prevent abuse
+    if (typeof value === 'object' && value !== null) {
+      for (const [subKey, subValue] of Object.entries(value)) {
+        if (typeof subKey !== 'string') return false;
+        if (typeof subValue === 'object' && subValue !== null) return false;
+      }
+    }
+  }
+  return true;
 }
 
-function decrypt(data: { iv: string; content: string; tag: string }, masterKeyHex: string): string {
-  const key = Buffer.from(masterKeyHex, 'hex');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(data.iv, 'hex'));
-  decipher.setAuthTag(Buffer.from(data.tag, 'hex'));
-  return Buffer.concat([decipher.update(Buffer.from(data.content, 'hex')), decipher.final()]).toString();
-}
+
+
 
 function normalizePositiveInteger(value: any, fallback: number): number {
   const parsed = Number(value);
@@ -41,34 +55,17 @@ function normalizeNonNegativeInteger(value: any, fallback: number): number {
   return Math.trunc(parsed);
 }
 
-function buildSecretQueryFilters(req: any, params: any[]) {
-  const filters: string[] = [];
-  const prefix = typeof req.query.prefix === 'string' ? req.query.prefix.trim() : '';
-  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-
-  if (prefix) {
-    filters.push(`key ILIKE $${params.length + 1}`);
-    params.push(`${prefix}%`);
-  }
-
-  if (search) {
-    filters.push(`key ILIKE $${params.length + 1}`);
-    params.push(`%${search}%`);
-  }
-
-  return filters.length ? ` AND ${filters.join(' AND ')}` : '';
-}
 
 // ── Access helpers ───────────────────────────────────────────────────────────
 
 async function getProjectWithAccess(projectId: string, userId: string, role: string, env: string) {
   if (role === 'admin') {
-    const r = await pool.query('SELECT id, master_key FROM projects WHERE id = $1', [projectId]);
+    const r = await query('SELECT id, created_by FROM projects WHERE id = $1', [projectId]);
     return r.rows[0] ?? null;
   }
 
-  const r = await pool.query(
-    `SELECT p.id, p.master_key, pm.environments
+  const r = await query(
+    `SELECT p.id, p.created_by, pm.environments
      FROM projects p
      JOIN project_members pm ON pm.project_id = p.id
      WHERE p.id = $1 AND pm.user_id = $2 
@@ -86,9 +83,16 @@ async function getProjectWithAccess(projectId: string, userId: string, role: str
     return null;
   }
 
-  // Update last active timestamp
-  pool.query('UPDATE project_members SET last_active_at = now() WHERE project_id = $1 AND user_id = $2', [projectId, userId])
-    .catch(err => logger.error({ err: err.message, projectId, userId }, 'Failed to update last_active_at'));
+  // SILENT-01 FIX: Debounce last_active_at UPDATE to prevent fire-and-forget DB writes
+  // on every secret read. Only update once per (userId, projectId) per 5 minutes.
+  const cacheKey = `${userId}:${projectId}`;
+  const now = Date.now();
+  const lastUpdate = lastActiveUpdateCache.get(cacheKey) ?? 0;
+  if (now - lastUpdate > LAST_ACTIVE_DEBOUNCE_MS) {
+    lastActiveUpdateCache.set(cacheKey, now);
+    query('UPDATE project_members SET last_active_at = now() WHERE project_id = $1 AND user_id = $2', [projectId, userId])
+      .catch(err => logger.error({ err: err.message, projectId, userId }, 'Failed to update last_active_at'));
+  }
 
   return row;
 }
@@ -126,7 +130,7 @@ async function loadSecretsForEnvironment(projectId: string, environment: string)
     return sortSecretRows(cached);
   }
 
-  const result = await pool.query(
+  const result = await query(
     `SELECT id, project_id, user_id, type, key, encrypted_value, metadata, can_view, created_by, created_at, updated_at
      FROM secrets
      WHERE project_id = $1 AND environment = $2`,
@@ -152,6 +156,7 @@ export const listSecrets = async (req: any, res: Response) => {
   const { projectId } = req.params;
   const env = req.query.env as string;
   if (!env) return res.status(400).json({ error: 'env query param required.' });
+  if (!VALID_ENVS.has(env)) return res.status(400).json({ error: `Invalid environment. Must be one of: ${[...VALID_ENVS].join(', ')}.` });
 
   const limitValue = req.query.limit !== undefined ? normalizePositiveInteger(req.query.limit, 1000) : undefined;
   const offset = Math.max(normalizeNonNegativeInteger(req.query.offset, 0), 0);
@@ -162,26 +167,58 @@ export const listSecrets = async (req: any, res: Response) => {
 
     const allRows = await loadSecretsForEnvironment(projectId, env);
     const accessibleRows = getAccessibleRows(allRows, req.user.id);
-    const filteredRows = applyQueryFilters(accessibleRows, req.query.prefix, req.query.search);
+    
+    // RESTRICTED ACCESS ENFORCEMENT: 
+    // can_view=false secrets are omitted entirely from the UI list unless the user is 
+    // a project owner or a platform admin.
+    const isProjectOwner = project.created_by === req.user.id;
+    const canSeeRestricted = req.user.is_platform_admin || isProjectOwner || req.user.role === 'admin';
+    
+    const visibleRows = canSeeRestricted ? accessibleRows : getVisibleRows(accessibleRows);
+    const filteredRows = applyQueryFilters(visibleRows, req.query.prefix, req.query.search);
     const pagedRows = paginateRows(filteredRows, limitValue, offset);
 
-    const masterKey = decryptMasterKey(project.master_key);
 
-    const secrets = pagedRows.map((row) => ({
-      id: row.id,
-      key: row.key,
-      type: row.type,
-      user_id: row.user_id,
-      is_personal: !!row.user_id,
-      metadata: row.metadata,
-      value: row.can_view ? decrypt(row.encrypted_value, masterKey) : null,
-      can_view: row.can_view,
-      created_at: row.created_at,
-      updated_at: row.updated_at,
-    }));
+
+    const secretIds = pagedRows.map(r => r.id);
+    let grantsMap: Record<string, any> = {};
+    if (secretIds.length > 0) {
+      const grantsResult = await query(
+        'SELECT secret_id, encrypted_secret_key, can_write FROM secret_grants WHERE secret_id = ANY($1) AND user_id = $2',
+        [secretIds, req.user.id]
+      );
+      for (const row of grantsResult.rows) {
+        grantsMap[row.secret_id] = row;
+      }
+    }
+
+    const secrets = pagedRows.map((row) => {
+      const grant = grantsMap[row.id];
+      // CRIT-NEW-03 FIX: NEVER server-decrypt and return plaintext values from listSecrets.
+      // In E2EE mode the server must not know the plaintext. The web client decrypts
+      // via the browser-side crypto.ts if the user holds a grant.
+      // Only expose the encrypted blob when the caller has a grant to decrypt it;
+      // returning ciphertext to members who cannot decrypt it is unnecessary exposure.
+      return {
+        id: row.id,
+        key: row.key,
+        type: row.type,
+        user_id: row.user_id,
+        is_personal: !!row.user_id,
+        metadata: row.metadata,
+        value: null,                              // always null — decryption is client-side only
+        encryptedValue: grant ? row.encrypted_value : null,
+        encryptedSecretKey: grant?.encrypted_secret_key || null,
+        canWrite: grant?.can_write ?? false,
+        hasSecretGrants: !!grant,
+        can_view: row.can_view,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      };
+    });
 
     logger.debug({ projectId, userId: req.user.id, env, limit: limitValue, offset, count: secrets.length }, 'Secrets listed');
-    res.json({ secrets, limit: limitValue, offset, count: secrets.length });
+    res.json({ secrets, limit: limitValue, offset, count: secrets.length, total: filteredRows.length });
   } catch (err: any) {
     logger.error({ err: err.message, projectId, env }, 'Failed to list secrets');
     res.status(500).json({ error: 'Internal server error.' });
@@ -191,23 +228,43 @@ export const listSecrets = async (req: any, res: Response) => {
 // POST /projects/:projectId/secrets
 export const upsertSecret = async (req: any, res: Response) => {
   const { projectId } = req.params;
-  const { environment, key, value, type, metadata, can_view, isPersonal } = req.body;
+  const { environment, key, value, encryptedValue, secretKeyGrants, type, metadata, can_view, isPersonal } = req.body;
 
-  if (!environment || !key || value === undefined) {
-    return res.status(400).json({ error: 'environment, key, and value are required.' });
+  if (!environment || !key || encryptedValue === undefined) {
+    return res.status(400).json({ error: 'environment, key, and encryptedValue are required. E2EE strictly required.' });
+  }
+  if (!VALID_ENVS.has(environment)) {
+    return res.status(400).json({ error: `Invalid environment. Must be one of: ${[...VALID_ENVS].join(', ')}.` });
+  }
+  // Validate key format: 1-255 chars, only alphanumeric, underscore, dash, dot
+  if (typeof key !== 'string' || key.length === 0 || key.length > 255) {
+    return res.status(400).json({ error: 'key must be a non-empty string of at most 255 characters.' });
+  }
+  if (!/^[A-Za-z0-9_.\.\-]+$/.test(key)) {
+    return res.status(400).json({ error: 'key may only contain alphanumeric characters, underscores, dashes, and dots.' });
+  }
+  // HARD-02 FIX: Validate metadata schema
+  if (!validateMetadata(metadata)) {
+    return res.status(400).json({ error: 'metadata must be a JSON object with string keys and primitive values (max 2 levels deep).' });
   }
 
+  // ZERO-TRUST-04 FIX: Wrap the secret upsert + grant inserts in a transaction.
+  // Without this, a failed grant INSERT leaves the secret row committed but with
+  // partial/missing grants — an inconsistent state where the secret is unreachable
+  // by E2EE members. The transaction ensures atomicity.
+  const client = await pool.connect();
   try {
     const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, environment);
     if (!project) return res.status(403).json({ error: 'Access denied.' });
 
     logger.info({ projectId, userId: req.user.id, env: environment, key }, 'Upserting secret');
 
-    const masterKey = decryptMasterKey(project.master_key);
-    const encrypted_value = encrypt(String(value), masterKey);
+
     const userId = isPersonal ? req.user.id : null;
 
-    const result = await pool.query(
+    await client.query('BEGIN');
+
+    const result = await client.query(
       `INSERT INTO secrets (project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (project_id, environment, key, user_id) DO UPDATE SET
@@ -216,17 +273,64 @@ export const upsertSecret = async (req: any, res: Response) => {
          can_view = EXCLUDED.can_view,
          updated_at = now()
        RETURNING id, key, type, user_id, metadata, can_view, created_at, updated_at`,
-      [projectId, userId, environment, type || 'env', key, JSON.stringify(encrypted_value), metadata || {}, can_view ?? true, req.user.id]
+      // BUG-02 FIX: Do NOT call JSON.stringify() here — the pg driver auto-serializes
+      // objects for JSONB columns. Manual stringify causes double-encoding.
+      [projectId, userId, environment, type || 'env', key, encryptedValue, metadata || {}, can_view ?? true, req.user.id]
     );
 
-    logAudit(req.user.id, projectId, 'secret_write', { key, env: environment, type: type || 'env', personal: !!userId });
+    const secretId = result.rows[0].id;
+
+    if (secretKeyGrants && Array.isArray(secretKeyGrants) && secretKeyGrants.length > 0) {
+      // SILENT-08 FIX: Delete old grants before inserting new ones.
+      // Without this, users removed from the grant list retain their
+      // encrypted_secret_key — they can still decrypt the secret.
+      await client.query('DELETE FROM secret_grants WHERE secret_id = $1', [secretId]);
+
+      // MED-08 FIX (upsertSecret): validate grant recipients have env-scoped access.
+      const membersResult = await client.query(
+        `SELECT user_id FROM project_members
+         WHERE project_id = $1
+           AND $2 = ANY(environments)
+           AND (expires_at IS NULL OR expires_at > now())`,
+        [projectId, environment],
+      );
+      const validMemberIds = new Set(membersResult.rows.map((r: any) => r.user_id));
+
+      for (const grant of secretKeyGrants) {
+        if (!grant.userId || !grant.encryptedSecretKey || !validMemberIds.has(grant.userId)) {
+          if (grant.userId && !validMemberIds.has(grant.userId)) {
+            logger.warn(
+              { grantUserId: grant.userId, projectId, environment },
+              'upsertSecret: Skipped grant — user does not have access to this environment',
+            );
+          }
+          continue;
+        }
+        await client.query(
+          `INSERT INTO secret_grants (secret_id, user_id, encrypted_secret_key, can_read, can_write)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (secret_id, user_id) DO UPDATE SET
+             encrypted_secret_key = EXCLUDED.encrypted_secret_key,
+             can_read = EXCLUDED.can_read,
+             can_write = EXCLUDED.can_write`,
+          [secretId, grant.userId, grant.encryptedSecretKey, grant.canRead ?? true, grant.canWrite ?? false]
+        );
+      }
+    }
+
+    await client.query('COMMIT');
+
+    logAudit(req.user.id, projectId, 'secret_write', { env: environment, type: type || 'env', personal: !!userId });
     await invalidateSecretCache(projectId, environment);
-    logger.info({ userId: req.user.id, projectId, key, env: environment }, 'Secret upserted successfully');
-    
+    logger.info({ userId: req.user.id, projectId, env: environment }, 'Secret upserted successfully');
+
     res.json({ secret: result.rows[0] });
   } catch (err: any) {
-    logger.error({ err: err.message, projectId, key }, 'Secret upsert failed');
+    await client.query('ROLLBACK');
+    logger.error({ err: err.message, projectId }, 'Secret upsert failed, transaction rolled back');
     res.status(500).json({ error: 'Internal server error.' });
+  } finally {
+    client.release();
   }
 };
 
@@ -234,9 +338,33 @@ export const upsertSecret = async (req: any, res: Response) => {
 export const updateSecretVisibility = async (req: any, res: Response) => {
   const { projectId, secretId } = req.params;
   const { can_view } = req.body;
+  // Validate can_view is a strict boolean — reject strings, numbers, null, etc.
+  if (typeof can_view !== 'boolean') {
+    return res.status(400).json({ error: 'can_view must be a boolean (true or false).' });
+  }
 
   try {
-    const result = await pool.query(
+    const secretRes = await query('SELECT environment FROM secrets WHERE id = $1 AND project_id = $2', [secretId, projectId]);
+    if (!secretRes.rows.length) return res.status(404).json({ error: 'Secret not found.' });
+
+    const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, secretRes.rows[0].environment);
+    if (!project) return res.status(403).json({ error: 'Access denied.' });
+
+    // ZERO-TRUST-05 FIX: Restrict visibility changes to project owners and admins only.
+    // Any project member calling PATCH /visibility could silence (can_view=false) or
+    // expose (can_view=true) any shared secret. This is a privileged operation.
+    if (!req.user.is_platform_admin) {
+      const ownerCheck = await query(
+        'SELECT created_by FROM projects WHERE id = $1',
+        [projectId],
+      );
+      if (!ownerCheck.rows.length || ownerCheck.rows[0].created_by !== req.user.id) {
+        logger.warn({ userId: req.user.id, projectId, secretId }, 'updateSecretVisibility denied: only project owners or admins');
+        return res.status(403).json({ error: 'Only project owners or admins can change secret visibility.' });
+      }
+    }
+
+    const result = await query(
       'UPDATE secrets SET can_view = $1 WHERE id = $2 AND project_id = $3 RETURNING key, environment',
       [can_view, secretId, projectId]
     );
@@ -244,12 +372,12 @@ export const updateSecretVisibility = async (req: any, res: Response) => {
       logger.warn({ secretId, projectId }, 'Visibility update failed: Not found');
       return res.status(404).json({ error: 'Secret not found.' });
     }
-    
+
     const secret = result.rows[0];
-    logAudit(req.user.id, projectId, 'secret_visibility_change', { key: secret.key, env: secret.environment, can_view });
+    logAudit(req.user.id, projectId, 'secret_visibility_change', { env: secret.environment, can_view });
     await invalidateSecretCache(projectId, secret.environment);
     logger.info({ userId: req.user.id, secretId, can_view }, 'Secret visibility updated');
-    
+
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err: err.message, secretId }, 'Visibility update failed');
@@ -261,25 +389,52 @@ export const updateSecretVisibility = async (req: any, res: Response) => {
 export const deleteSecret = async (req: any, res: Response) => {
   const { projectId, secretId } = req.params;
   try {
+    const secretRes = await query(
+      'SELECT environment, user_id, created_by FROM secrets WHERE id = $1 AND project_id = $2',
+      [secretId, projectId]
+    );
+    if (!secretRes.rows.length) return res.status(404).json({ error: 'Secret not found.' });
+
+    const secretRow = secretRes.rows[0];
+    const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, secretRow.environment);
+    if (!project) return res.status(403).json({ error: 'Access denied.' });
+
+    // ZERO-TRUST-06 FIX: Shared secrets (user_id IS NULL) must only be deletable by
+    // project owners and platform admins — NOT by any project member.
+    // Personal secrets (user_id = requester) can be deleted by the owner.
+    const isPersonalSecret = secretRow.user_id !== null;
+    const isOwnerOrAdmin = req.user.is_platform_admin ||
+      (await query('SELECT created_by FROM projects WHERE id = $1', [projectId]))
+        .rows[0]?.created_by === req.user.id;
+
     let result;
-    if (req.user.role === 'admin') {
-      result = await pool.query('DELETE FROM secrets WHERE id = $1 AND project_id = $2 RETURNING key, environment', [secretId, projectId]);
-    } else {
-      result = await pool.query(
-        'DELETE FROM secrets WHERE id = $1 AND project_id = $2 AND (user_id = $3 OR user_id IS NULL) RETURNING key, environment', 
+    if (req.user.role === 'admin' || isOwnerOrAdmin) {
+      // Admins and project owners can delete any secret
+      result = await query(
+        'DELETE FROM secrets WHERE id = $1 AND project_id = $2 RETURNING key, environment',
+        [secretId, projectId]
+      );
+    } else if (isPersonalSecret && secretRow.user_id === req.user.id) {
+      // Members can only delete their own personal secrets
+      result = await query(
+        'DELETE FROM secrets WHERE id = $1 AND project_id = $2 AND user_id = $3 RETURNING key, environment',
         [secretId, projectId, req.user.id]
       );
+    } else {
+      logger.warn({ userId: req.user.id, projectId, secretId }, 'Secret deletion denied: insufficient privileges');
+      return res.status(403).json({ error: 'Only project owners or admins can delete shared secrets.' });
     }
+
     if (!result || result.rowCount === 0) {
       logger.warn({ secretId, projectId, userId: req.user.id }, 'Secret deletion failed: Not found or denied');
       return res.status(404).json({ error: 'Secret not found or access denied.' });
     }
-    
+
     const secret = result.rows[0];
-    logAudit(req.user.id, projectId, 'secret_delete', { key: secret.key, env: secret.environment });
+    logAudit(req.user.id, projectId, 'secret_delete', { env: secret.environment });
     await invalidateSecretCache(projectId, secret.environment);
-    logger.info({ userId: req.user.id, secretId, key: secret.key }, 'Secret deleted');
-    
+    logger.info({ userId: req.user.id, secretId }, 'Secret deleted');
+
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err: err.message, secretId }, 'Secret deletion failed');
@@ -292,6 +447,7 @@ export const pullSecrets = async (req: any, res: Response) => {
   const { projectId } = req.params;
   const env = req.query.env as string;
   if (!env) return res.status(400).json({ error: 'env query param required.' });
+  if (!VALID_ENVS.has(env)) return res.status(400).json({ error: `Invalid environment. Must be one of: ${[...VALID_ENVS].join(', ')}.` });
 
   const limitValue = req.query.limit !== undefined ? normalizePositiveInteger(req.query.limit, 1000) : undefined;
   const offset = Math.max(normalizeNonNegativeInteger(req.query.offset, 0), 0);
@@ -306,16 +462,38 @@ export const pullSecrets = async (req: any, res: Response) => {
     const filteredRows = applyQueryFilters(visibleRows, req.query.prefix, req.query.search);
     const pagedRows = paginateRows(filteredRows, limitValue, offset);
 
-    const masterKey = decryptMasterKey(project.master_key);
-    const secrets: Record<string, string> = {};
+
+    const secrets: Record<string, any> = {};
+
+    const secretIds = pagedRows.map(r => r.id);
+    let grantsMap: Record<string, any> = {};
+    if (secretIds.length > 0) {
+      const grantsResult = await query(
+        'SELECT secret_id, encrypted_secret_key FROM secret_grants WHERE secret_id = ANY($1) AND user_id = $2',
+        [secretIds, req.user.id]
+      );
+      for (const row of grantsResult.rows) grantsMap[row.secret_id] = row;
+    }
+
     for (const row of pagedRows) {
-      secrets[row.key] = decrypt(row.encrypted_value, masterKey);
+      const grant = grantsMap[row.id];
+      if (grant) {
+        secrets[row.key] = {
+          encryptedValue: row.encrypted_value,
+          encryptedSecretKey: grant.encrypted_secret_key,
+          hasSecretGrants: true
+        };
+      } else {
+        // Neither a grant exists for this secret.
+        // Do NOT expose the ciphertext — the caller cannot decrypt it regardless.
+        secrets[row.key] = null;
+      }
     }
 
     logAudit(req.user.id, projectId, 'secret_read', { env, method: 'pull' });
     logger.info({ userId: req.user.id, projectId, env, limit: limitValue, offset, count: pagedRows.length }, 'Secrets pulled (CLI/env)');
     
-    res.json({ secrets, limit: limitValue, offset, count: pagedRows.length });
+    res.json({ secrets, limit: limitValue, offset, count: pagedRows.length, total: filteredRows.length });
   } catch (err: any) {
     logger.error({ err: err.message, projectId, env }, 'Pull secrets failed');
     res.status(500).json({ error: 'Internal server error.' });
@@ -327,6 +505,7 @@ export const runSecrets = async (req: any, res: Response) => {
   const { projectId } = req.params;
   const env = req.query.env as string;
   if (!env) return res.status(400).json({ error: 'env query param required.' });
+  if (!VALID_ENVS.has(env)) return res.status(400).json({ error: `Invalid environment. Must be one of: ${[...VALID_ENVS].join(', ')}.` });
 
   const limitValue = req.query.limit !== undefined ? normalizePositiveInteger(req.query.limit, 1000) : undefined;
   const offset = Math.max(normalizeNonNegativeInteger(req.query.offset, 0), 0);
@@ -340,23 +519,51 @@ export const runSecrets = async (req: any, res: Response) => {
     const filteredRows = applyQueryFilters(accessibleRows, req.query.prefix, req.query.search);
     const pagedRows = paginateRows(filteredRows, limitValue, offset);
 
-    const masterKey = decryptMasterKey(project.master_key);
-    const secrets: Record<string, string> = {};
-    const restrictedValues: string[] = [];
+
+    const secrets: Record<string, any> = {};
+
+    const secretIds = pagedRows.map(r => r.id);
+    let grantsMap: Record<string, any> = {};
+    if (secretIds.length > 0) {
+      const grantsResult = await query(
+        'SELECT secret_id, encrypted_secret_key FROM secret_grants WHERE secret_id = ANY($1) AND user_id = $2',
+        [secretIds, req.user.id]
+      );
+      for (const row of grantsResult.rows) grantsMap[row.secret_id] = row;
+    }
 
     for (const row of pagedRows) {
-      const val = decrypt(row.encrypted_value, masterKey);
-      secrets[row.key] = val;
-      if (row.can_view === false) {
-        restrictedValues.push(val);
-        notifyRestrictedAccess(projectId, req.user.id, row.key, env);
+      const grant = grantsMap[row.id];
+
+      // RESTRICTED ACCESS ENFORCEMENT:
+      // can_view=false secrets are strictly omitted from CLI injection (synkrypt run)
+      // UNLESS the user has been explicitly granted an E2EE key for it.
+      if (row.can_view === false && !grant) {
+        // Fire-and-forget notification for attempted access to restricted secret
+        notifyRestrictedAccess(projectId, req.user.id, row.key, env).catch(() => {});
+        continue;
       }
+
+      let val: any = null;
+      if (grant) {
+        val = {
+          encryptedValue: row.encrypted_value,
+          encryptedSecretKey: grant.encrypted_secret_key,
+          hasSecretGrants: true
+        };
+      } else {
+        // Neither a grant exists for this secret.
+        // Do NOT expose the ciphertext — the caller cannot decrypt it regardless.
+        val = null;
+      }
+      secrets[row.key] = val;
     }
 
     logAudit(req.user.id, projectId, 'secret_read', { env, method: 'run' });
-    logger.info({ userId: req.user.id, projectId, env, limit: limitValue, offset, count: pagedRows.length, restrictedCount: restrictedValues.length }, 'Secrets run (CLI injection)');
+    logger.info({ userId: req.user.id, projectId, env, limit: limitValue, offset, count: Object.keys(secrets).length }, 'Secrets run (CLI injection)');
     
-    res.json({ secrets, restrictedValues, limit: limitValue, offset, count: pagedRows.length });
+    res.json({ secrets, limit: limitValue, offset, count: Object.keys(secrets).length, total: filteredRows.length });
+
   } catch (err: any) {
     logger.error({ err: err.message, projectId, env }, 'Run secrets failed');
     res.status(500).json({ error: 'Internal server error.' });
@@ -374,34 +581,117 @@ export const syncSecrets = async (req: any, res: Response) => {
   if (fromEnv === toEnv) {
     return res.status(400).json({ error: 'fromEnv and toEnv must be different.' });
   }
+  if (!VALID_ENVS.has(fromEnv) || !VALID_ENVS.has(toEnv)) {
+    return res.status(400).json({ error: `Invalid environment. Must be one of: ${[...VALID_ENVS].join(', ')}.` });
+  }
 
   try {
+    // ZERO-TRUST-01 FIX: syncSecrets previously allowed ANY project member with
+    // access to both environments to copy secrets across environments.
+    // Syncing between environments (especially dev->prod or prod->dev) is a
+    // privileged operation that must be restricted to project owners and admins.
+    const ownerCheck = await query(
+      'SELECT created_by FROM projects WHERE id = $1',
+      [projectId],
+    );
+    if (!ownerCheck.rows.length) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+    if (!req.user.is_platform_admin && ownerCheck.rows[0].created_by !== req.user.id) {
+      logger.warn({ userId: req.user.id, projectId, fromEnv, toEnv }, 'syncSecrets denied: only project owners or admins may sync environments');
+      return res.status(403).json({ error: 'Only project owners or admins can sync environments.' });
+    }
+
     const fromProj = await getProjectWithAccess(projectId, req.user.id, req.user.role, fromEnv);
     const toProj = await getProjectWithAccess(projectId, req.user.id, req.user.role, toEnv);
     if (!fromProj || !toProj) return res.status(403).json({ error: 'Access denied to one or both environments.' });
 
-    const result = await pool.query(
-      `WITH source AS (
-         SELECT project_id, user_id, $2 AS environment, type, key, encrypted_value, metadata, can_view, $3 AS created_by
-         FROM secrets
-         WHERE project_id = $1 AND environment = $4 AND user_id IS NULL
-       )
-       INSERT INTO secrets (project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by)
-       SELECT project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by
-       FROM source
-       ON CONFLICT (project_id, environment, key, user_id) DO UPDATE SET
-         encrypted_value = EXCLUDED.encrypted_value,
-         metadata = EXCLUDED.metadata,
-         can_view = EXCLUDED.can_view,
-         updated_at = now()`,
-      [projectId, toEnv, req.user.id, fromEnv]
-    );
+    // BUG-03 FIX: Split sync into two phases.
+    // Phase 1: Copy secret rows only (without grants).
+    // Phase 2: Re-validate which users have toEnv access, then copy only their grants.
+    // This prevents dev-only members from receiving prod grants via sync.
 
-    await invalidateSecretCache(projectId, [fromEnv, toEnv]);
-    logAudit(req.user.id, projectId, 'secret_sync', { from: fromEnv, to: toEnv, count: result.rowCount });
-    logger.info({ userId: req.user.id, projectId, from: fromEnv, to: toEnv, count: result.rowCount }, 'Secrets synced across environments');
-    
-    res.json({ success: true, count: result.rowCount });
+    const client2 = await pool.connect();
+    try {
+      await client2.query('BEGIN');
+
+      // Phase 1 — sync secret rows (shared secrets only, not personal)
+      const secretSyncResult = await client2.query(
+        `WITH source_secrets AS (
+           SELECT id as old_id, key, encrypted_value, metadata, can_view
+           FROM secrets
+           WHERE project_id = $1 AND environment = $4 AND user_id IS NULL
+         )
+         INSERT INTO secrets (project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by)
+         SELECT $1, NULL, $2, 'env', key, encrypted_value, metadata, can_view, $3
+         FROM source_secrets
+         ON CONFLICT (project_id, environment, key, user_id) DO UPDATE SET
+           encrypted_value = EXCLUDED.encrypted_value,
+           metadata = EXCLUDED.metadata,
+           can_view = EXCLUDED.can_view,
+           updated_at = now()
+         RETURNING id, key`,
+        [projectId, toEnv, req.user.id, fromEnv]
+      );
+
+      // Phase 2 — validate toEnv access for grant recipients
+      const toEnvMembersResult = await client2.query(
+        `SELECT user_id FROM project_members
+         WHERE project_id = $1
+           AND $2 = ANY(environments)
+           AND (expires_at IS NULL OR expires_at > now())`,
+        [projectId, toEnv]
+      );
+      const validToEnvMembers = new Set(toEnvMembersResult.rows.map((r: any) => r.user_id));
+
+      // Build key → new secret_id map for grant insertion
+      const keyToNewId: Record<string, string> = {};
+      for (const row of secretSyncResult.rows) {
+        keyToNewId[row.key] = row.id;
+      }
+
+      if (secretSyncResult.rows.length > 0 && validToEnvMembers.size > 0) {
+        // Fetch grants for the source secrets, filtered to valid toEnv members
+        const sourceKeys = secretSyncResult.rows.map((r: any) => r.key);
+        const sourceGrantsResult = await client2.query(
+          `SELECT s.key, sg.user_id, sg.encrypted_secret_key, sg.can_read, sg.can_write
+           FROM secret_grants sg
+           JOIN secrets s ON s.id = sg.secret_id
+           WHERE s.project_id = $1 AND s.environment = $2
+             AND s.key = ANY($3)
+             AND sg.user_id = ANY($4)`,
+          [projectId, fromEnv, sourceKeys, [...validToEnvMembers]]
+        );
+
+        for (const grant of sourceGrantsResult.rows) {
+          const newSecretId = keyToNewId[grant.key];
+          if (!newSecretId) continue;
+          await client2.query(
+            `INSERT INTO secret_grants (secret_id, user_id, encrypted_secret_key, can_read, can_write)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (secret_id, user_id) DO UPDATE SET
+               encrypted_secret_key = EXCLUDED.encrypted_secret_key,
+               can_read = EXCLUDED.can_read,
+               can_write = EXCLUDED.can_write`,
+            [newSecretId, grant.user_id, grant.encrypted_secret_key, grant.can_read, grant.can_write]
+          );
+        }
+      }
+
+      await client2.query('COMMIT');
+      await invalidateSecretCache(projectId, [fromEnv, toEnv]);
+      // MIN-NEW-05 FIX: rowCount is typed as number | null in pg >= 8; coalesce to 0.
+      const syncedCount = secretSyncResult.rowCount ?? 0;
+      logAudit(req.user.id, projectId, 'secret_sync', { from: fromEnv, to: toEnv, count: syncedCount });
+      logger.info({ userId: req.user.id, projectId, from: fromEnv, to: toEnv, count: syncedCount }, 'Secrets synced across environments');
+
+      res.json({ success: true, count: syncedCount });
+    } catch (syncErr: any) {
+      await client2.query('ROLLBACK');
+      throw syncErr;
+    } finally {
+      client2.release();
+    }
   } catch (err: any) {
     logger.error({ err: err.message, projectId, from: fromEnv, to: toEnv }, 'Secret sync failed');
     res.status(500).json({ error: 'Internal server error.' });
@@ -412,25 +702,55 @@ export const syncSecrets = async (req: any, res: Response) => {
 export const bulkUpsertSecrets = async (req: any, res: Response) => {
   const { projectId } = req.params;
   const { environment, secrets, isPersonal } = req.body;
-  if (!environment || !secrets || !Array.isArray(secrets)) return res.status(400).json({ error: 'Invalid payload.' });
+  // ZERO-TRUST-02 FIX: Cap the secrets array to prevent N×M DB query bombs.
+  // 500 secrets × ~50 grants each = 25,000 DB queries per request without this guard.
+  const MAX_BULK_SECRETS = 500;
+  if (!environment || !secrets || !Array.isArray(secrets)) {
+    return res.status(400).json({ error: 'Invalid payload: environment and secrets[] are required.' });
+  }
+  if (secrets.length > MAX_BULK_SECRETS) {
+    return res.status(400).json({ error: `Too many secrets in a single bulk request. Maximum is ${MAX_BULK_SECRETS}.` });
+  }
+  // MED-10: Validate environment at entry point before any DB work
+  if (!VALID_ENVS.has(environment)) {
+    return res.status(400).json({ error: `Invalid environment. Must be one of: ${[...VALID_ENVS].join(', ')}.` });
+  }
 
   const client = await pool.connect();
   try {
     const project = await getProjectWithAccess(projectId, req.user.id, req.user.role, environment);
     if (!project) return res.status(403).json({ error: 'Access denied.' });
 
-    const masterKey = decryptMasterKey(project.master_key);
+
     const userId = isPersonal ? req.user.id : null;
 
     const normalizedSecrets = secrets
-      .filter((s: any) => s && typeof s.key === 'string' && s.key.trim().length > 0 && s.value !== undefined)
-      .map((s: any) => ({
-        key: s.key.trim(),
-        value: s.value,
-        type: typeof s.type === 'string' && s.type.length ? s.type : 'env',
-        metadata: s.metadata || {},
-        can_view: s.can_view ?? true,
-      }));
+      .filter((s: any) => {
+        if (!s || typeof s.key !== 'string' || s.key.trim().length === 0) return false;
+        if (s.key.trim().length > 255) return false;
+        // Reject keys with invalid characters (path traversal, etc.)
+        if (!/^[A-Za-z0-9_.\-]+$/.test(s.key.trim())) return false;
+        return s.value !== undefined || s.encryptedValue !== undefined;
+      })
+      .map((s: any) => {
+        let finalEncryptedValue = s.encryptedValue;
+        return {
+          key: s.key.trim(),
+          encryptedValue: finalEncryptedValue,
+          secretKeyGrants: s.secretKeyGrants || [],
+          type: typeof s.type === 'string' && s.type.length ? s.type : 'env',
+          metadata: s.metadata || {},
+          can_view: s.can_view ?? true,
+        };
+      })
+      .filter((s: any) => s.encryptedValue !== undefined);
+
+    // HARD-02 FIX: Validate metadata schema for all secrets in bulk
+    for (const secret of normalizedSecrets) {
+      if (!validateMetadata(secret.metadata)) {
+        return res.status(400).json({ error: `Invalid metadata for secret key "${secret.key}": must be a JSON object with string keys and primitive values (max 2 levels deep).` });
+      }
+    }
 
     if (!normalizedSecrets.length) {
       return res.status(400).json({ error: 'No valid secrets provided for bulk upsert.' });
@@ -439,42 +759,66 @@ export const bulkUpsertSecrets = async (req: any, res: Response) => {
     logger.info({ userId: req.user.id, projectId, env: environment, count: normalizedSecrets.length }, 'Bulk upsert started');
 
     await client.query('BEGIN');
-    const chunkSize = Number(process.env.BULK_UPSERT_CHUNK_SIZE) || 100;
     let processedCount = 0;
 
-    for (let offset = 0; offset < normalizedSecrets.length; offset += chunkSize) {
-      const chunk = normalizedSecrets.slice(offset, offset + chunkSize);
-      const values: any[] = [];
-      const placeholders: string[] = [];
+    // MED-08 FIX: Validate grant recipients have BOTH project membership AND
+    // explicit access to this specific environment. Previously only checked project
+    // membership, meaning a 'dev'-only member could receive grants for 'prod' secrets.
+    const membersResult = await client.query(
+      `SELECT user_id FROM project_members
+       WHERE project_id = $1
+         AND $2 = ANY(environments)
+         AND (expires_at IS NULL OR expires_at > now())`,
+      [projectId, environment],
+    );
+    const validMemberIds = new Set(membersResult.rows.map((r: any) => r.user_id));
 
-      chunk.forEach((secret, index) => {
-        const baseIndex = index * 9;
-        placeholders.push(
-          `($${baseIndex + 1}, $${baseIndex + 2}, $${baseIndex + 3}, $${baseIndex + 4}, $${baseIndex + 5}, $${baseIndex + 6}, $${baseIndex + 7}, $${baseIndex + 8}, $${baseIndex + 9})`,
-        );
-        values.push(
-          projectId,
-          userId,
-          environment,
-          secret.type,
-          secret.key,
-          encrypt(String(secret.value), masterKey),
-          secret.metadata,
-          secret.can_view,
-          req.user.id,
-        );
-      });
+    for (const secret of normalizedSecrets) {
+      const result = await client.query(
+        `INSERT INTO secrets (project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (project_id, environment, key, user_id) DO UPDATE SET
+           encrypted_value = EXCLUDED.encrypted_value,
+           can_view = EXCLUDED.can_view,
+           metadata = COALESCE(EXCLUDED.metadata, secrets.metadata),
+           updated_at = now()
+         RETURNING id`,
+        // BUG-02 FIX: pass object directly — pg serializes JSONB
+        [projectId, userId, environment, secret.type, secret.key, secret.encryptedValue, secret.metadata, secret.can_view, req.user.id]
+      );
 
-      const query = `INSERT INTO secrets (project_id, user_id, environment, type, key, encrypted_value, metadata, can_view, created_by)
-        VALUES ${placeholders.join(', ')}
-        ON CONFLICT (project_id, environment, key, user_id) DO UPDATE SET
-          encrypted_value = EXCLUDED.encrypted_value,
-          can_view = EXCLUDED.can_view,
-          metadata = COALESCE(EXCLUDED.metadata, secrets.metadata),
-          updated_at = now()`;
+      const secretId = result.rows[0].id;
 
-      await client.query(query, values);
-      processedCount += chunk.length;
+      // SILENT-09 FIX: Delete old grants before inserting new ones for this secret.
+      // Without this, users removed from the grant list in a bulk upsert retain
+      // their encrypted_secret_key — they can still decrypt the secret.
+      if (secret.secretKeyGrants && Array.isArray(secret.secretKeyGrants) && secret.secretKeyGrants.length > 0) {
+        await client.query('DELETE FROM secret_grants WHERE secret_id = $1', [secretId]);
+      }
+
+      if (secret.secretKeyGrants && Array.isArray(secret.secretKeyGrants)) {
+        for (const grant of secret.secretKeyGrants) {
+          if (!grant.userId || !grant.encryptedSecretKey || !validMemberIds.has(grant.userId)) {
+            if (grant.userId && !validMemberIds.has(grant.userId)) {
+              logger.warn(
+                { grantUserId: grant.userId, projectId, environment },
+                'Bulk upsert: Skipped grant — user does not have access to this environment',
+              );
+            }
+            continue;
+          }
+          await client.query(
+            `INSERT INTO secret_grants (secret_id, user_id, encrypted_secret_key, can_read, can_write)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (secret_id, user_id) DO UPDATE SET
+               encrypted_secret_key = EXCLUDED.encrypted_secret_key,
+               can_read = EXCLUDED.can_read,
+               can_write = EXCLUDED.can_write`,
+            [secretId, grant.userId, grant.encryptedSecretKey, grant.canRead ?? true, grant.canWrite ?? false]
+          );
+        }
+      }
+      processedCount++;
     }
 
     await client.query('COMMIT');
@@ -491,3 +835,7 @@ export const bulkUpsertSecrets = async (req: any, res: Response) => {
     client.release();
   }
 };
+
+
+
+

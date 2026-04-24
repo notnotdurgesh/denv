@@ -10,7 +10,11 @@ CREATE TABLE IF NOT EXISTS users (
     email         TEXT NOT NULL UNIQUE,
     name          TEXT NOT NULL,
     password_hash TEXT NOT NULL,
+    public_key    TEXT,
+    encrypted_private_key TEXT,
     is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE,
+    totp_secret   TEXT,
+    mfa_enabled   BOOLEAN NOT NULL DEFAULT FALSE,
     created_at    TIMESTAMPTZ DEFAULT now()
 );
 
@@ -71,8 +75,8 @@ CREATE TABLE IF NOT EXISTS projects (
     description  TEXT,
     github_repo  TEXT,
     project_key  TEXT NOT NULL UNIQUE,
-    master_key   TEXT NOT NULL, -- AES key for project-level secrets
     offline_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    key_rotation_required BOOLEAN NOT NULL DEFAULT FALSE,
     org_id       UUID REFERENCES organizations(id) ON DELETE CASCADE,
     created_by   UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at   TIMESTAMPTZ DEFAULT now()
@@ -84,6 +88,7 @@ CREATE TABLE IF NOT EXISTS project_members (
     user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     environments  TEXT[] NOT NULL DEFAULT '{}',
     preset_name   TEXT,
+    encrypted_project_key TEXT,
     expires_at    TIMESTAMPTZ,
     last_active_at TIMESTAMPTZ,
     created_at    TIMESTAMPTZ DEFAULT now(),
@@ -105,6 +110,25 @@ CREATE TABLE IF NOT EXISTS secrets (
     created_at      TIMESTAMPTZ DEFAULT now(),
     updated_at      TIMESTAMPTZ DEFAULT now(),
     UNIQUE (project_id, environment, key, user_id) 
+);
+
+-- Secret Grants (E2EE)
+CREATE TABLE IF NOT EXISTS secret_grants (
+    secret_id UUID NOT NULL REFERENCES secrets(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    encrypted_secret_key TEXT NOT NULL,
+    can_read BOOLEAN NOT NULL DEFAULT TRUE,
+    can_write BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (secret_id, user_id)
+);
+
+-- Webhooks
+CREATE TABLE IF NOT EXISTS webhooks (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    url         TEXT NOT NULL,
+    is_active   BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at  TIMESTAMPTZ DEFAULT now()
 );
 
 -- Audit logs

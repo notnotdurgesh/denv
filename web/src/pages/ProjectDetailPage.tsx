@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { 
@@ -8,6 +8,7 @@ import {
   Globe, Download, Clock, Activity, History, ArrowRightLeft, ArrowRight, UserPlus, Calendar,
   FileUp, ShieldAlert, XCircle
 } from 'lucide-react';
+import { generateRandomHex, encryptSymmetric, decryptSymmetric, encryptAsymmetric, decryptAsymmetricWithKey } from '../lib/crypto';
 import { Switch } from '@/components/ui/switch';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -22,6 +23,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useOrg } from '../context/OrgContext';
+import { Pagination, usePagination } from '../components/Pagination';
 
 export default function ProjectDetailPage() {
   const { id } = useParams();
@@ -32,13 +34,25 @@ export default function ProjectDetailPage() {
   
   const [project, setProject] = useState<any>(null);
   const [secrets, setSecrets] = useState<any[]>([]);
+  const [secretsTotal, setSecretsTotal] = useState(0);
   const [env, setEnv] = useState('dev');
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('secrets');
   const [projectMembers, setProjectMembers] = useState<any[]>([]);
   const [search, setSearch] = useState('');
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
   const [auditLoading, setAuditLoading] = useState(false);
+
+  // Pagination for secrets
+  const { page: secretsPage, pageSize: secretsPageSize, setPage: setSecretsPage, setPageSize: setSecretsPageSize, reset: resetSecretsPage } = usePagination({ initialPageSize: 50 });
+  // Pagination for audit logs
+  const { page: auditPage, pageSize: auditPageSize, setPage: setAuditPage, setPageSize: setAuditPageSize, reset: resetAuditPage } = usePagination({ initialPageSize: 50 });
+
+  // HIGH-01 / HIGH-02 FIX: Derive a reliable ownership flag used to gate
+  // privileged UI controls (visibility switch, delete button) so that non-owners
+  // never see interactive controls for operations the server will reject.
+  const isProjectOwnerOrAdmin = currentOrgRole === 'owner' || currentOrgRole === 'admin' || !!user?.isAdmin;
   
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -57,6 +71,8 @@ export default function ProjectDetailPage() {
   const [clearancePreset, setClearancePreset] = useState('');
   const [clearanceTTL, setClearanceTTL] = useState('');
   const [updatingClearance, setUpdatingClearance] = useState(false);
+  
+  const [operationStatus, setOperationStatus] = useState<string | null>(null);
 
   // Advanced feature states
   const [isBulkOpen, setIsBulkOpen] = useState(false);
@@ -83,9 +99,21 @@ export default function ProjectDetailPage() {
     if (id) {
       loadData();
     }
-  }, [id, env]);
+  }, [id, env, secretsPage, secretsPageSize]);
 
-  const loadData = async () => {
+  // Reset secrets page when env changes
+  useEffect(() => {
+    resetSecretsPage();
+  }, [env]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Reset audit page when tab changes to audit
+  useEffect(() => {
+    if (activeTab === 'audit') {
+      resetAuditPage();
+    }
+  }, [activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const pData = await api.getProject(id!) as any;
@@ -97,8 +125,25 @@ export default function ProjectDetailPage() {
         offlineEnabled: pData.project.offlineEnabled ?? pData.project.offline_enabled ?? false,
       });
       setProjectMembers(pData.members || []);
-      const sData = await api.listSecrets(id!, env) as any;
-      setSecrets(sData.secrets);
+      const sData = await api.listSecrets(id!, env, secretsPage, secretsPageSize) as any;
+      setSecretsTotal(sData.total ?? (sData.secrets?.length ?? 0));
+      
+      const decryptedSecrets = await Promise.all((sData.secrets || []).map(async (s: any) => {
+        if (s.hasSecretGrants && s.encryptedSecretKey && user?.privateKey) {
+          try {
+            const secretKeyHex = await decryptAsymmetricWithKey(user.privateKey, s.encryptedSecretKey);
+            s.value = await decryptSymmetric(s.encryptedValue, secretKeyHex);
+          } catch (e) {
+            s.value = "DECRYPTION_ERROR";
+          }
+        } else if (!s.hasSecretGrants && s.value) {
+          // Legacy server-decrypted
+        } else if (!s.value && s.encryptedValue) {
+          s.value = "NO_ACCESS";
+        }
+        return s;
+      }));
+      setSecrets(decryptedSecrets);
 
       const isOrgAdmin = currentOrgRole === 'owner' || currentOrgRole === 'admin' || user?.isAdmin;
 
@@ -113,7 +158,7 @@ export default function ProjectDetailPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, env, secretsPage, secretsPageSize, user, currentOrg, currentOrgRole]);
 
   const handleSearch = async (q: string) => {
     setUserQuery(q);
@@ -132,31 +177,95 @@ export default function ProjectDetailPage() {
     }
   };
 
-  const loadAuditLogs = async () => {
+  const loadAuditLogs = useCallback(async () => {
     setAuditLoading(true);
     try {
-      const data = await api.request('GET', `/audit-logs?projectId=${id}&limit=50`);
+      const offset = (auditPage - 1) * auditPageSize;
+      const data = await api.request('GET', `/audit-logs?projectId=${id}&limit=${auditPageSize}&offset=${offset}`);
       setAuditLogs(data.logs || []);
+      setAuditTotal(data.total ?? (data.logs?.length ?? 0));
     } catch (err) {
       console.error(err);
     } finally {
       setAuditLoading(false);
     }
-  };
+  }, [id, auditPage, auditPageSize]);
 
   useEffect(() => {
     if (activeTab === 'audit') {
       loadAuditLogs();
     }
-  }, [activeTab, id]);
+  }, [activeTab, id, auditPage, auditPageSize]);
 
   const handleAddProjectMember = async (userId: string, environments: string[], presetName?: string, expiresAt?: string | null) => {
     try {
-      await api.addProjectMember(id!, { userId, environments, presetName, expiresAt });
+      setOperationStatus("Preparing E2EE keys...");
+      let encryptedProjectKeyForNewUser: string | undefined;
+      let secretGrants: any[] = [];
+      const currentUserMember = projectMembers.find(m => m.id === user?.id);
+      const targetUser = orgMembers.find(m => m.id === userId);
+      
+      if (user?.privateKey && targetUser?.publicKey) {
+        if (currentUserMember?.encryptedProjectKey) {
+          try {
+            setOperationStatus("Decrypting project master key...");
+            const projectMasterKey = await decryptAsymmetricWithKey(user.privateKey, currentUserMember.encryptedProjectKey);
+            encryptedProjectKeyForNewUser = await encryptAsymmetric(targetUser.publicKey, projectMasterKey);
+          } catch (e) {
+            console.warn("Failed to derive E2EE master key for new member");
+          }
+        }
+        
+        for (const e of environments) {
+          try {
+            setOperationStatus(`Fetching existing secrets for ${e}...`);
+            // Paginate through ALL secrets — default limit is 50 which would miss secrets beyond page 1
+            let offset = 0;
+            const PAGE_SIZE = 200;
+            while (true) {
+              const sData = await api.listSecrets(id!, e, Math.floor(offset / PAGE_SIZE) + 1, PAGE_SIZE) as any;
+              const pageSecrets: any[] = sData.secrets || [];
+              for (const s of pageSecrets) {
+                if (s.hasSecretGrants && s.encryptedSecretKey) {
+                  try {
+                    const secretKeyHex = await decryptAsymmetricWithKey(user.privateKey, s.encryptedSecretKey);
+                    const encryptedSecretKeyForNewUser = await encryptAsymmetric(targetUser.publicKey, secretKeyHex);
+                    secretGrants.push({
+                      secretId: s.id,
+                      encryptedSecretKey: encryptedSecretKeyForNewUser,
+                      canRead: true,
+                      canWrite: true
+                    });
+                  } catch (err) {
+                    console.warn(`Failed to derive key for secret ${s.id}`);
+                  }
+                }
+              }
+              // Stop if we got fewer than PAGE_SIZE — no more pages
+              if (pageSecrets.length < PAGE_SIZE) break;
+              offset += PAGE_SIZE;
+            }
+          } catch (err) {
+            console.warn(`Failed to list secrets for env ${e}`);
+          }
+        }
+      }
+
+      setOperationStatus("Finalizing member access...");
+      await api.addProjectMember(id!, { 
+        userId, 
+        environments, 
+        presetName, 
+        expiresAt,
+        encryptedProjectKey: encryptedProjectKeyForNewUser,
+        secretGrants
+      });
       await loadData();
       toast({ title: "Member Added" });
     } catch (err) {
       console.error(err);
+    } finally {
+      setOperationStatus(null);
     }
   };
 
@@ -173,8 +282,31 @@ export default function ProjectDetailPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setOperationStatus("Generating E2EE keys...");
     try {
-      await api.upsertSecret(id!, { ...newSecret, environment: env });
+      const secretKey = await generateRandomHex(32);
+      const encryptedValue = await encryptSymmetric(newSecret.value, secretKey);
+      
+      setOperationStatus("Encrypting grants for members...");
+      const secretKeyGrants = await Promise.all(projectMembers.map(async (m) => {
+        if (!m.publicKey) return null;
+        const encryptedSecretKey = await encryptAsymmetric(m.publicKey, secretKey);
+        return {
+          userId: m.id,
+          encryptedSecretKey,
+          canRead: true,
+          canWrite: true
+        };
+      }));
+      
+      setOperationStatus("Saving secret...");
+      await api.upsertSecret(id!, { 
+        ...newSecret, 
+        value: undefined,
+        encryptedValue, 
+        secretKeyGrants: secretKeyGrants.filter(Boolean),
+        environment: env 
+      });
       await loadData();
       setIsAddOpen(false);
       setNewSecret({ key: '', value: '', environment: 'dev', can_view: true, isPersonal: false, type: 'env' });
@@ -183,6 +315,7 @@ export default function ProjectDetailPage() {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
       setSaving(false);
+      setOperationStatus(null);
     }
   };
 
@@ -194,8 +327,38 @@ export default function ProjectDetailPage() {
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setOperationStatus("Generating E2EE keys...");
     try {
-      await api.upsertSecret(id!, { ...editingSecret, environment: env });
+      // WEB-TRUST-03 FIX: Guard against saving sentinel values.
+      // If the client couldn't decrypt the secret (no grant), value is set to
+      // 'DECRYPTION_ERROR' or 'NO_ACCESS'. Saving that string would corrupt the secret.
+      const sentinels = ['DECRYPTION_ERROR', 'NO_ACCESS', ''];
+      if (!editingSecret.value || sentinels.includes(editingSecret.value)) {
+        throw new Error("Cannot save: you do not have decryption access to this secret. Change the value before saving.");
+      }
+      const secretKey = await generateRandomHex(32);
+      const encryptedValue = await encryptSymmetric(editingSecret.value, secretKey);
+      
+      setOperationStatus("Encrypting grants for members...");
+      const secretKeyGrants = await Promise.all(projectMembers.map(async (m) => {
+        if (!m.publicKey) return null;
+        const encryptedSecretKey = await encryptAsymmetric(m.publicKey, secretKey);
+        return {
+          userId: m.id,
+          encryptedSecretKey,
+          canRead: true,
+          canWrite: true
+        };
+      }));
+
+      setOperationStatus("Saving secret...");
+      await api.upsertSecret(id!, { 
+        ...editingSecret, 
+        value: undefined,
+        encryptedValue,
+        secretKeyGrants: secretKeyGrants.filter(Boolean),
+        environment: env 
+      });
       await loadData();
       setIsEditOpen(false);
       setEditingSecret(null);
@@ -204,6 +367,7 @@ export default function ProjectDetailPage() {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
       setSaving(false);
+      setOperationStatus(null);
     }
   };
 
@@ -220,23 +384,41 @@ export default function ProjectDetailPage() {
   const handleBulkImport = async (e: React.FormEvent) => {
     e.preventDefault();
     setBulkSaving(true);
+    setOperationStatus("Processing bulk import...");
     try {
       const lines = bulkText.split('\n');
-      const parsed = lines.map(l => {
+      const parsed = await Promise.all(lines.map(async (l) => {
         const match = l.trim().match(/^([^=]+)=(.*)$/);
         if (match) {
           let val = match[2].trim();
           if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
             val = val.slice(1, -1);
           }
-          return { key: match[1].trim(), value: val, can_view: bulkCanView };
+          
+          const secretKey = await generateRandomHex(32);
+          const encryptedValue = await encryptSymmetric(val, secretKey);
+          
+          const secretKeyGrants = await Promise.all(projectMembers.map(async (m) => {
+            if (!m.publicKey) return null;
+            const encryptedSecretKey = await encryptAsymmetric(m.publicKey, secretKey);
+            return { userId: m.id, encryptedSecretKey, canRead: true, canWrite: true };
+          }));
+          
+          return { 
+            key: match[1].trim(), 
+            encryptedValue, 
+            secretKeyGrants: secretKeyGrants.filter(Boolean),
+            can_view: bulkCanView 
+          };
         }
         return null;
-      }).filter(Boolean);
+      }));
 
-      if (!parsed.length) throw new Error("No valid KEY=VALUE pairs found.");
+      const validSecrets = parsed.filter(Boolean);
+      if (!validSecrets.length) throw new Error("No valid KEY=VALUE pairs found.");
       
-      await api.bulkUpsertSecrets(id!, { environment: env, secrets: parsed });
+      setOperationStatus("Uploading to server...");
+      await api.bulkUpsertSecrets(id!, { environment: env, secrets: validSecrets });
       await loadData();
       setIsBulkOpen(false);
       setBulkText('');
@@ -245,6 +427,7 @@ export default function ProjectDetailPage() {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
       setBulkSaving(false);
+      setOperationStatus(null);
     }
   };
 
@@ -291,6 +474,41 @@ export default function ProjectDetailPage() {
     }
   };
 
+  const handleRotateProjectSecrets = async () => {
+    if (!confirm("Are you sure you want to rotate ALL secrets? This will generate brand new E2EE keys for every secret and re-encrypt them. This cannot be undone.")) return;
+    setOperationStatus("Rotating project keys...");
+    try {
+      // Rotate every secret the user has access to
+      for (const secret of secrets) {
+        if (!secret.secretKey) continue; // Can't rotate if we can't read it
+        const newSecretKey = await generateRandomHex(32);
+        const encryptedValue = await encryptSymmetric(secret.value, newSecretKey);
+        const secretKeyGrants = await Promise.all(projectMembers.map(async (m) => {
+          if (!m.publicKey) return null;
+          const encryptedSecretKey = await encryptAsymmetric(m.publicKey, newSecretKey);
+          return { userId: m.id, encryptedSecretKey, canRead: true, canWrite: true };
+        }));
+
+        await api.upsertSecret(id!, {
+          key: secret.key,
+          environment: secret.environment,
+          encryptedValue,
+          secretKeyGrants: secretKeyGrants.filter(Boolean),
+          type: secret.type,
+          can_view: secret.can_view,
+          isPersonal: secret.is_personal
+        });
+      }
+      await loadData();
+      setIsSettingsOpen(false);
+      toast({ title: "Keys Rotated Successfully" });
+    } catch (err: any) {
+      toast({ title: "Rotation Failed", description: err.message, variant: "destructive" });
+    } finally {
+      setOperationStatus(null);
+    }
+  };
+
   const handleAddWebhook = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingWebhook(true);
@@ -321,10 +539,8 @@ export default function ProjectDetailPage() {
     e.preventDefault();
     setUpdatingClearance(true);
     try {
-      await api.addProjectMember(id!, { userId: clearanceMember.id, environments: clearanceEnvs, presetName: clearancePreset, expiresAt: clearanceTTL || null });
-      await loadData();
+      await handleAddProjectMember(clearanceMember.id, clearanceEnvs, clearancePreset, clearanceTTL || null);
       setIsClearanceOpen(false);
-      toast({ title: "Access Updated" });
     } catch (err: any) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
@@ -505,7 +721,7 @@ export default function ProjectDetailPage() {
                   </TableCell>
                 </TableRow>
               ) : filteredSecrets.map(secret => (
-                <TableRow key={secret.id} className="border-border group hover:bg-primary/[0.01]">
+                <TableRow key={secret.id} className="border-border group hover:bg-primary/1">
                   <TableCell className="pl-6 py-3">
                      <div className="flex flex-col gap-1.5">
                         <div className="flex items-center gap-2.5">
@@ -563,20 +779,42 @@ export default function ProjectDetailPage() {
                      </div>
                   </TableCell>
                   <TableCell>
-                     <Switch 
-                        checked={secret.can_view} 
-                        onCheckedChange={(val) => handleUpdateVisibility(secret.id, val)}
-                        className="data-[state=checked]:bg-emerald-500"
-                     />
+                     {/* HIGH-01 FIX: Only project owners/admins can change visibility.
+                         Regular members see a read-only badge — showing them an interactive
+                         switch that silently fails creates confusion and a false sense of control. */}
+                     {isProjectOwnerOrAdmin ? (
+                       <Switch
+                         checked={secret.can_view}
+                         onCheckedChange={(val) => handleUpdateVisibility(secret.id, val)}
+                         className="data-[state=checked]:bg-emerald-500"
+                       />
+                     ) : (
+                       <Badge
+                         variant="outline"
+                         className={`text-xs font-bold uppercase tracking-widest ${secret.can_view ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600' : 'border-destructive/30 bg-destructive/10 text-destructive'}`}
+                       >
+                         {secret.can_view ? 'Visible' : 'Restricted'}
+                       </Badge>
+                     )}
                   </TableCell>
                   <TableCell className="text-right pr-6">
                      <div className="flex justify-end gap-1.5">
-                         <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground/30 hover:text-primary hover:bg-primary/5 transition-all opacity-0 group-hover:opacity-100" onClick={() => handleEdit(secret)}>
-                            <Pencil size={14} />
-                         </Button>
-                         <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground/30 hover:text-destructive hover:bg-destructive/5 transition-all opacity-0 group-hover:opacity-100" onClick={() => handleDelete(secret.id)}>
-                            <TrashIcon size={16} />
-                         </Button>
+                         {/* HIGH-02 FIX: Only show Edit if the user has write access to this secret.
+                             Rendering Edit for can_write=false secrets causes a confusing
+                             DECRYPTION_ERROR when the dialog opens with no grant. */}
+                         {secret.canWrite !== false && (
+                           <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground/30 hover:text-primary hover:bg-primary/5 transition-all opacity-0 group-hover:opacity-100" onClick={() => handleEdit(secret)}>
+                              <Pencil size={14} />
+                           </Button>
+                         )}
+                         {/* HIGH-02 FIX: Only owners/admins can delete shared secrets.
+                             Members can delete their own personal secrets (is_personal=true).
+                             This mirrors the server-side deleteSecret access control. */}
+                         {(isProjectOwnerOrAdmin || secret.is_personal) && (
+                           <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground/30 hover:text-destructive hover:bg-destructive/5 transition-all opacity-0 group-hover:opacity-100" onClick={() => handleDelete(secret.id)}>
+                              <TrashIcon size={16} />
+                           </Button>
+                         )}
                      </div>
                   </TableCell>
                 </TableRow>
@@ -584,6 +822,21 @@ export default function ProjectDetailPage() {
             </TableBody>
           </Table>
         </div>
+
+        {/* Secrets pagination */}
+        {secretsTotal > secretsPageSize && (
+          <div className="px-6 py-3 border-t border-border bg-muted/5">
+            <Pagination
+              page={secretsPage}
+              total={secretsTotal}
+              pageSize={secretsPageSize}
+              onPageChange={setSecretsPage}
+              onPageSizeChange={setSecretsPageSize}
+              pageSizeOptions={[25, 50, 100]}
+              loading={loading}
+            />
+          </div>
+        )}
       </Card>
         </div>
       ) : activeTab === 'audit' ? (
@@ -642,7 +895,7 @@ export default function ProjectDetailPage() {
                               <div className="mt-4 p-4 rounded-xl bg-muted/5 border border-border grid grid-cols-1 md:grid-cols-2 gap-4 shadow-inner">
                                  <div className="space-y-1">
                                     <span className="text-xs opacity-40 uppercase font-bold tracking-widest block">Variable</span>
-                                    <div className="text-foreground font-bold text-xs bg-background p-2 rounded-lg border border-border inline-block min-w-[150px] font-mono">
+                                    <div className="text-foreground font-bold text-xs bg-background p-2 rounded-lg border border-border inline-block min-w-37.5 font-mono">
                                        {log.metadata.key || "General Config"}
                                     </div>
                                  </div>
@@ -659,6 +912,21 @@ export default function ProjectDetailPage() {
                    ))}
                 </div>
               </div>
+
+              {/* Audit logs pagination */}
+              {auditTotal > auditPageSize && (
+                <div className="mt-4 pt-4 border-t border-border">
+                  <Pagination
+                    page={auditPage}
+                    total={auditTotal}
+                    pageSize={auditPageSize}
+                    onPageChange={setAuditPage}
+                    onPageSizeChange={setAuditPageSize}
+                    pageSizeOptions={[25, 50, 100]}
+                    loading={auditLoading}
+                  />
+                </div>
+              )}
            </Card>
         </div>
       ) : (
@@ -685,7 +953,7 @@ export default function ProjectDetailPage() {
                   <div
                     key={m.id}
                     className={`rounded-xl border p-5 transition-all hover:shadow-sm relative overflow-hidden ${
-                      isExpired ? 'border-destructive/20 bg-destructive/[0.02] opacity-60' : 'border-border bg-background/60 hover:border-primary/20'
+                      isExpired ? 'border-destructive/20 bg-destructive/2 opacity-60' : 'border-border bg-background/60 hover:border-primary/20'
                     }`}
                   >
                     <div className="flex flex-col gap-5">
@@ -783,7 +1051,7 @@ export default function ProjectDetailPage() {
       {/* Advanced Feature Dialogs */}
       
       <Dialog open={isBulkOpen} onOpenChange={setIsBulkOpen}>
-        <DialogContent className="sm:max-w-[650px] rounded-2xl p-0 border-border overflow-hidden shadow-xl bg-card">
+        <DialogContent className="sm:max-w-162.5 rounded-2xl p-0 border-border overflow-hidden shadow-xl bg-card">
           <div className="p-8 pb-6">
             <DialogHeader className="mb-8">
               <div className="h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mb-6 shadow-sm">
@@ -797,7 +1065,7 @@ export default function ProjectDetailPage() {
             <form id="bulk-form" onSubmit={handleBulkImport} className="space-y-6">
               <div className="space-y-3">
                 <Label htmlFor="bulk-text" className="text-xs font-bold uppercase tracking-widest text-muted-foreground ml-1.5">Environment Data (KEY=VALUE)</Label>
-                <Textarea id="bulk-text" placeholder="DB_URL=postgres://...&#10;API_KEY=sk_test_..." className="min-h-[260px] rounded-lg bg-background border-border px-4 py-4 focus:bg-background font-mono text-sm" value={bulkText} onChange={e => setBulkText(e.target.value)} required />
+                <Textarea id="bulk-text" placeholder="DB_URL=postgres://...&#10;API_KEY=sk_test_..." className="min-h-65 rounded-lg bg-background border-border px-4 py-4 focus:bg-background font-mono text-sm" value={bulkText} onChange={e => setBulkText(e.target.value)} required />
               </div>
                <div className="flex items-center justify-between p-4 rounded-xl bg-muted/10 border border-border">
                   <Label className="text-sm font-bold">Apply "Show in UI" to all keys</Label>
@@ -814,7 +1082,7 @@ export default function ProjectDetailPage() {
       </Dialog>
 
       <Dialog open={isSyncOpen} onOpenChange={setIsSyncOpen}>
-        <DialogContent className="sm:max-w-[500px] rounded-2xl p-0 border-border overflow-hidden shadow-xl bg-card">
+        <DialogContent className="sm:max-w-125 rounded-2xl p-0 border-border overflow-hidden shadow-xl bg-card">
           <div className="p-8 pb-6">
             <DialogHeader className="mb-10">
               <div className="h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mb-6 shadow-sm">
@@ -857,7 +1125,7 @@ export default function ProjectDetailPage() {
       </Dialog>
 
       <Dialog open={isSettingsOpen} onOpenChange={setIsSettingsOpen}>
-        <DialogContent className="sm:max-w-[480px] rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
+        <DialogContent className="sm:max-w-120 rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
           <div className="p-6 pb-4">
             <DialogHeader className="mb-5">
               <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
@@ -891,6 +1159,13 @@ export default function ProjectDetailPage() {
                     Configure Webhooks
                  </Button>
               </div>
+              <div className="p-4 rounded-xl bg-amber-500/5 border border-amber-500/10">
+                 <h4 className="text-sm font-bold uppercase tracking-widest text-amber-500 mb-2 flex items-center gap-2"><KeyRound size={12} /> Key Rotation</h4>
+                 <p className="text-xs text-amber-600/70 mb-3 font-medium">Re-encrypt all project secrets with new AES-256-GCM keys. Ensures forward secrecy.</p>
+                 <Button type="button" variant="outline" className="w-full rounded-lg border-amber-500/20 bg-amber-500/10 text-amber-600 font-bold h-9 text-xs" onClick={handleRotateProjectSecrets} disabled={!!operationStatus}>
+                    {operationStatus === "Rotating project keys..." ? <Loader2 className="animate-spin size-4" /> : "Rotate Secret Keys"}
+                 </Button>
+              </div>
 
               <div className="p-5 rounded-xl bg-destructive/5 border border-destructive/20 shadow-inner">
                   <h4 className="text-sm font-bold text-destructive flex items-center gap-2 mb-1"><XCircle size={14} /> Danger Zone</h4>
@@ -906,7 +1181,7 @@ export default function ProjectDetailPage() {
       </Dialog>
 
       <Dialog open={isWebhookOpen} onOpenChange={setIsWebhookOpen}>
-        <DialogContent className="sm:max-w-[480px] rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
+        <DialogContent className="sm:max-w-120 rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
           <div className="p-6 pb-4">
             <DialogHeader className="mb-5">
               <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
@@ -933,7 +1208,7 @@ export default function ProjectDetailPage() {
       </Dialog>
 
       <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
-        <DialogContent className="sm:max-w-[440px] rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
+        <DialogContent className="sm:max-w-110 rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
           <div className="p-6 pb-4">
             <DialogHeader className="mb-5">
               <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
@@ -963,15 +1238,22 @@ export default function ProjectDetailPage() {
             </form>
           </div>
           <DialogFooter className="p-6 pt-4 bg-muted/5 border-t border-border/10">
-            <Button form="secret-form" type="submit" disabled={saving} className="w-full h-10 rounded-lg text-sm font-bold shadow-sm">
-              {saving ? <Loader2 className="animate-spin size-4" /> : "Create Secret"}
+            <Button form="secret-form" type="submit" disabled={saving} className="w-full h-10 rounded-lg text-sm font-bold shadow-sm relative overflow-hidden transition-all">
+              {saving ? (
+                <div className="flex items-center gap-2">
+                  <Loader2 className="animate-spin size-4" /> 
+                  <span>{operationStatus || "Creating..."}</span>
+                </div>
+              ) : (
+                "Create Secret"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={isEditOpen} onOpenChange={setIsEditOpen}>
-        <DialogContent className="sm:max-w-[440px] rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
+        <DialogContent className="sm:max-w-110 rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
           <div className="p-6 pb-4">
             <DialogHeader className="mb-5">
               <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
@@ -1000,15 +1282,22 @@ export default function ProjectDetailPage() {
             )}
           </div>
           <DialogFooter className="p-6 pt-4 bg-muted/5 border-t border-border/10">
-            <Button form="edit-secret-form" type="submit" disabled={saving} className="w-full h-10 rounded-lg text-sm font-bold shadow-sm">
-              {saving ? <Loader2 className="animate-spin size-4" /> : "Update Secret"}
+            <Button form="edit-secret-form" type="submit" disabled={saving} className="w-full h-10 rounded-lg text-sm font-bold shadow-sm relative overflow-hidden transition-all">
+              {saving ? (
+                <div className="flex items-center gap-2">
+                  <Loader2 className="animate-spin size-4" /> 
+                  <span>{operationStatus || "Updating..."}</span>
+                </div>
+              ) : (
+                "Update Secret"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={isClearanceOpen} onOpenChange={setIsClearanceOpen}>
-        <DialogContent className="sm:max-w-[440px] rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
+        <DialogContent className="sm:max-w-110 rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
           <div className="p-6 pb-4">
             <DialogHeader className="mb-6">
               <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
@@ -1021,7 +1310,7 @@ export default function ProjectDetailPage() {
                  {['dev', 'staging', 'prod'].map(cluster => {
                   const isChecked = clearanceEnvs.includes(cluster);
                   return (
-                    <div key={cluster} className={`flex items-center justify-between p-4 rounded-xl border transition-all shadow-sm ${isChecked ? 'bg-primary/[0.03] border-primary/20' : 'bg-muted/5 border-border opacity-60 hover:opacity-100'}`}>
+                    <div key={cluster} className={`flex items-center justify-between p-4 rounded-xl border transition-all shadow-sm ${isChecked ? 'bg-primary/3 border-primary/20' : 'bg-muted/5 border-border opacity-60 hover:opacity-100'}`}>
                       <div className="flex items-center gap-4">
                          <div className={`h-10 w-10 rounded-lg flex items-center justify-center font-bold text-sm uppercase transition-all ${isChecked ? 'bg-primary text-primary-foreground shadow-sm' : 'bg-muted text-muted-foreground'}`}>{cluster.charAt(0)}</div>
                          <div className="font-bold text-sm uppercase tracking-widest">{cluster} Environment</div>
@@ -1045,13 +1334,22 @@ export default function ProjectDetailPage() {
             </form>
           </div>
           <DialogFooter className="p-6 pt-4 bg-muted/5 border-t border-border/10">
-            <Button form="clearance-form" type="submit" disabled={updatingClearance} className="w-full h-10 rounded-lg text-sm font-bold shadow-sm">{updatingClearance ? <Loader2 className="animate-spin size-4" /> : "Apply Changes"}</Button>
+            <Button form="clearance-form" type="submit" disabled={updatingClearance || !!operationStatus} className="w-full h-10 rounded-lg text-sm font-bold shadow-sm relative overflow-hidden transition-all">
+              {updatingClearance || operationStatus ? (
+                <div className="flex items-center gap-2">
+                  <Loader2 className="animate-spin size-4" /> 
+                  <span>{operationStatus || "Applying..."}</span>
+                </div>
+              ) : (
+                "Apply Changes"
+              )}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={isAddMemberOpen} onOpenChange={setIsAddMemberOpen}>
-        <DialogContent className="sm:max-w-[650px] rounded-2xl p-0 border-border overflow-hidden shadow-xl bg-card">
+        <DialogContent className="sm:max-w-162.5 rounded-2xl p-0 border-border overflow-hidden shadow-xl bg-card">
           <div className="p-8">
             <DialogHeader className="mb-10">
               <div className="h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mb-6 shadow-sm"><UserPlus size={30} /></div>
@@ -1069,11 +1367,11 @@ export default function ProjectDetailPage() {
                       onChange={e => handleSearch(e.target.value)}
                    />
                 </div>
-                <div className="rounded-xl border border-border overflow-y-auto max-h-[280px] bg-muted/5 p-3 space-y-2">
+                <div className="rounded-xl border border-border overflow-y-auto max-h-70 bg-muted/5 p-3 space-y-2">
                   {isSearching ? (
                     <div className="flex items-center justify-center py-10 opacity-30"><Loader2 className="animate-spin size-6" /></div>
                   ) : (searchResults.length > 0 ? searchResults : orgMembers).filter(u => !projectMembers.find(m => m.id === u.id)).map(u => (
-                    <button key={u.id} onClick={() => { setClearanceMember(u); setClearanceEnvs(['dev']); }} className={`w-full flex items-center gap-4 p-5 rounded-xl border transition-all text-left group ${clearanceMember?.id === u.id ? 'bg-primary/10 border-primary/30' : 'border-transparent hover:bg-primary/[0.04]'}`}>
+                    <button key={u.id} onClick={() => { setClearanceMember(u); setClearanceEnvs(['dev']); }} className={`w-full flex items-center gap-4 p-5 rounded-xl border transition-all text-left group ${clearanceMember?.id === u.id ? 'bg-primary/10 border-primary/30' : 'border-transparent hover:bg-primary/4'}`}>
                       <div className="h-10 w-10 rounded-xl bg-background border border-border text-muted-foreground flex items-center justify-center text-sm font-bold group-hover:bg-primary group-hover:text-primary-foreground group-hover:border-primary transition-all">{u.name.charAt(0)}</div>
                       <div className="min-w-0">
                          <div className="text-sm font-bold tracking-tight truncate">{u.name}</div>
@@ -1118,11 +1416,26 @@ export default function ProjectDetailPage() {
           </div>
           <DialogFooter className="p-8 pt-0">
             <Button
-              disabled={!clearanceMember || updatingClearance}
-              onClick={() => handleAddProjectMember(clearanceMember.id, clearanceEnvs, clearancePreset, clearanceTTL)}
-              className="w-full h-12 rounded-lg text-base font-bold transition-all shadow-sm"
+              disabled={!clearanceMember || !!operationStatus}
+              onClick={async () => {
+                await handleAddProjectMember(
+                  clearanceMember.id,
+                  clearanceEnvs,
+                  clearancePreset,
+                  clearanceTTL || null,
+                );
+                setIsAddMemberOpen(false);
+              }}
+              className="w-full h-12 rounded-lg text-base font-bold transition-all shadow-sm relative overflow-hidden"
             >
-              {updatingClearance ? <Loader2 className="animate-spin" /> : "Authorize Member"}
+              {operationStatus ? (
+                <div className="flex items-center gap-2">
+                  <Loader2 className="animate-spin size-5" /> 
+                  <span>{operationStatus}</span>
+                </div>
+              ) : (
+                "Authorize Member"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

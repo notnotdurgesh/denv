@@ -1,9 +1,9 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button } from './ui/button';
-import { LayoutDashboard, Users, LogOut, LockKeyhole, Tags, ShieldAlert, BookOpen, Briefcase, ChevronDown, Building2, Plus, Check } from 'lucide-react';
+import { LayoutDashboard, Users, LogOut, LockKeyhole, Tags, ShieldAlert, BookOpen, Briefcase, ChevronDown, Building2, Plus, Check, Shield } from 'lucide-react';
 import { useOrg } from '../context/OrgContext';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from './ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator, DropdownMenuLabel } from './ui/dropdown-menu';
 import { useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from './ui/dialog';
 import { Input } from './ui/input';
@@ -30,6 +30,13 @@ export default function Sidebar() {
   const [newOrgName, setNewOrgName] = useState('');
   const [loading, setLoading] = useState(false);
 
+  // MFA state
+  const [isMfaOpen, setIsMfaOpen] = useState(false);
+  const [mfaSetupData, setMfaSetupData] = useState<{ secret: string; qrCodeImage: string } | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaError, setMfaError] = useState('');
+  const [mfaLoading, setMfaLoading] = useState(false);
+
   const handleLogout = async () => {
     await logout();
     navigate('/login');
@@ -47,6 +54,35 @@ export default function Sidebar() {
       console.error(err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleMfaSetup = async () => {
+    setMfaError('');
+    setMfaLoading(true);
+    try {
+      if (user?.mfaEnabled) {
+        // Disable
+        await api.disableMfa({ code: mfaCode });
+        if (user) user.mfaEnabled = false; // Optimistic update
+        setIsMfaOpen(false);
+        setMfaCode('');
+      } else if (!mfaSetupData) {
+        // Start setup
+        const data = await api.setupMfa();
+        setMfaSetupData(data);
+      } else {
+        // Verify setup
+        await api.verifyMfaSetup({ code: mfaCode });
+        if (user) user.mfaEnabled = true; // Optimistic update
+        setIsMfaOpen(false);
+        setMfaSetupData(null);
+        setMfaCode('');
+      }
+    } catch (err: any) {
+      setMfaError(err.message);
+    } finally {
+      setMfaLoading(false);
     }
   };
 
@@ -169,17 +205,36 @@ export default function Sidebar() {
       </nav>
 
       <div className="p-3 border-t border-sidebar-border/50">
-        <div className="flex items-center gap-3 p-2 rounded-xl bg-sidebar-accent/20 border border-sidebar-border/30 transition-all hover:bg-sidebar-accent/40 cursor-default group">
-          <div className="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 text-primary flex items-center justify-center text-xs font-bold shrink-0 shadow-sm">
-            {initials}
-          </div>
-          <div className="flex-1 overflow-hidden">
-            <div className="text-sm font-semibold text-sidebar-foreground/90 truncate leading-tight group-hover:text-sidebar-foreground transition-colors">{user?.name}</div>
-          </div>
-          <Button variant="ghost" size="icon" onClick={handleLogout} className="shrink-0 h-8 w-8 text-muted-foreground/50 hover:text-destructive hover:bg-destructive/5 transition-colors">
-            <LogOut size={14} />
-          </Button>
-        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <div className="flex items-center gap-3 p-2 rounded-xl bg-sidebar-accent/20 border border-sidebar-border/30 transition-all hover:bg-sidebar-accent/40 cursor-pointer group">
+              <div className="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 text-primary flex items-center justify-center text-xs font-bold shrink-0 shadow-sm">
+                {initials}
+              </div>
+              <div className="flex-1 overflow-hidden">
+                <div className="text-sm font-semibold text-sidebar-foreground/90 truncate leading-tight group-hover:text-sidebar-foreground transition-colors">{user?.name}</div>
+              </div>
+            </div>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-56 p-1.5" align="end" sideOffset={8}>
+            <DropdownMenuLabel className="font-normal">
+              <div className="flex flex-col space-y-1">
+                <p className="text-sm font-medium leading-none">{user?.name}</p>
+                <p className="text-xs leading-none text-muted-foreground">{user?.email}</p>
+              </div>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => { setIsMfaOpen(true); setMfaSetupData(null); setMfaCode(''); setMfaError(''); }} className="cursor-pointer gap-2">
+              <Shield size={14} className={user?.mfaEnabled ? "text-emerald-500" : "text-muted-foreground"} />
+              {user?.mfaEnabled ? 'Disable Two-Factor Auth' : 'Enable Two-Factor Auth'}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={handleLogout} className="cursor-pointer text-destructive focus:bg-destructive/10 focus:text-destructive gap-2">
+              <LogOut size={14} />
+              Log out
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       <Dialog open={isCreateOrgOpen} onOpenChange={setIsCreateOrgOpen}>
@@ -200,6 +255,66 @@ export default function Sidebar() {
           <DialogFooter>
             <Button onClick={handleCreateOrg} disabled={loading || !newOrgName} className="w-full h-11 rounded-xl font-bold">
               {loading ? 'Creating...' : 'Create Team'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={isMfaOpen} onOpenChange={setIsMfaOpen}>
+        <DialogContent className="sm:max-w-md rounded-2xl bg-sidebar border-sidebar-border">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold tracking-tight text-sidebar-foreground">
+              {user?.mfaEnabled ? 'Disable Two-Factor Authentication' : 'Enable Two-Factor Authentication'}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="py-4 space-y-4 flex flex-col items-center">
+            {user?.mfaEnabled ? (
+              <div className="text-sm text-muted-foreground text-center mb-4">
+                Enter your 6-digit authenticator code to disable Two-Factor Authentication.
+              </div>
+            ) : mfaSetupData ? (
+              <>
+                <div className="text-sm text-muted-foreground text-center">
+                  Scan this QR code with your authenticator app (e.g. Google Authenticator, Authy).
+                </div>
+                <div className="bg-white p-2 rounded-xl shadow-sm">
+                  <img src={mfaSetupData.qrCodeImage} alt="MFA QR Code" className="w-48 h-48" />
+                </div>
+                <div className="text-xs font-mono bg-muted p-2 rounded text-muted-foreground w-full text-center">
+                  {mfaSetupData.secret}
+                </div>
+              </>
+            ) : (
+              <div className="text-sm text-muted-foreground text-center mb-4">
+                Two-Factor Authentication adds an extra layer of security to your account.
+              </div>
+            )}
+
+            {(user?.mfaEnabled || mfaSetupData) && (
+              <div className="space-y-2 w-full mt-4">
+                <Label htmlFor="mfa-code" className="text-xs font-bold uppercase tracking-widest text-muted-foreground ml-1">Authenticator Code</Label>
+                <Input 
+                  id="mfa-code"
+                  placeholder="000000" 
+                  maxLength={6}
+                  className="bg-sidebar-accent/30 border-sidebar-border text-sidebar-foreground h-11 text-center tracking-widest text-lg font-mono"
+                  value={mfaCode}
+                  onChange={e => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                />
+              </div>
+            )}
+            
+            {mfaError && (
+              <div className="text-destructive text-sm font-medium w-full text-center">{mfaError}</div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button 
+              onClick={handleMfaSetup} 
+              disabled={mfaLoading || ((user?.mfaEnabled || mfaSetupData) ? mfaCode.length !== 6 : false)} 
+              className="w-full h-11 rounded-xl font-bold"
+            >
+              {mfaLoading ? 'Processing...' : user?.mfaEnabled ? 'Disable 2FA' : mfaSetupData ? 'Verify & Enable' : 'Begin Setup'}
             </Button>
           </DialogFooter>
         </DialogContent>

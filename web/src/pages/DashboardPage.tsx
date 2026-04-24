@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
   Zap,
@@ -29,12 +29,15 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { generateRandomHex, encryptAsymmetric } from "../lib/crypto";
+import { Pagination, usePagination } from "../components/Pagination";
 
 export default function DashboardPage() {
   const { user } = useAuth();
   const { orgs, currentOrg, currentOrgRole, refreshOrgs } = useOrg();
   const { toast } = useToast();
   const [projects, setProjects] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isCreateTeamOpen, setIsCreateTeamOpen] = useState(false);
@@ -46,36 +49,45 @@ export default function DashboardPage() {
   });
   const [creating, setCreating] = useState(false);
 
+  const { page, pageSize, setPage, setPageSize } = usePagination({ initialPageSize: 12 });
+
   const canCreateProject =
     currentOrgRole === "owner" || currentOrgRole === "admin" || user?.isAdmin;
 
-  useEffect(() => {
-    loadProjects();
-  }, [currentOrg]);
-
-  const loadProjects = async () => {
+  const loadProjects = useCallback(async () => {
     if (!currentOrg && user?.isAdmin !== true) {
       setProjects([]);
+      setTotal(0);
       setLoading(false);
       return;
     }
-
+    setLoading(true);
     try {
-      const data = await api.listProjects(currentOrg?.id);
+      const data = await api.listProjects(currentOrg?.id, page, pageSize);
       setProjects(data.projects || []);
+      setTotal(data.total ?? (data.projects?.length ?? 0));
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [currentOrg, user?.isAdmin, page, pageSize]);
+
+  useEffect(() => {
+    loadProjects();
+  }, [loadProjects]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentOrg && user?.isAdmin !== true) return;
     setCreating(true);
     try {
-      await api.createProject(newProject, currentOrg?.id);
+      if (!user?.publicKey) throw new Error("Missing public key");
+      
+      const projectMasterKey = await generateRandomHex(32);
+      const encryptedProjectKey = await encryptAsymmetric(user.publicKey, projectMasterKey);
+      
+      await api.createProject({ ...newProject, encryptedProjectKey }, currentOrg?.id);
       await loadProjects();
       setIsCreateOpen(false);
       setNewProject({ name: "", description: "", github_repo: "" });
@@ -231,6 +243,20 @@ export default function DashboardPage() {
           ))
         )}
       </div>
+
+      {/* Pagination */}
+      {total > pageSize && (
+        <Pagination
+          page={page}
+          total={total}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          pageSizeOptions={[6, 12, 24, 48]}
+          loading={loading}
+          className="mt-2"
+        />
+      )}
 
       <div className="grid gap-8 grid-cols-1 lg:grid-cols-2 mt-12 pb-8">
         <div className="space-y-5">

@@ -1,56 +1,18 @@
 import crypto from "crypto";
 import type { Request, Response } from "express";
-import pool, { logAudit } from "../db/db";
+import { query, logAudit } from "../db/db";
 import logger from "../utils/logger";
 
 function generateProjectKey(): string {
   return "sk_" + crypto.randomBytes(12).toString("hex");
 }
 
-function generateMasterKey(): string {
-  return crypto.randomBytes(32).toString("hex");
-}
 
-function encryptMasterKey(masterKeyHex: string): string {
-  const serverSecret = process.env.SERVER_SECRET;
-  if (!serverSecret) throw new Error("SERVER_SECRET env var not set.");
-  const key = Buffer.from(serverSecret.slice(0, 64), "hex");
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([
-    cipher.update(masterKeyHex),
-    cipher.final(),
-  ]);
-  const tag = cipher.getAuthTag();
-  return JSON.stringify({
-    iv: iv.toString("hex"),
-    content: encrypted.toString("hex"),
-    tag: tag.toString("hex"),
-  });
-}
-
-export function decryptMasterKey(encryptedJson: string): string {
-  const serverSecret = process.env.SERVER_SECRET;
-  if (!serverSecret) throw new Error("SERVER_SECRET env var not set.");
-  const data = JSON.parse(encryptedJson);
-  const key = Buffer.from(serverSecret.slice(0, 64), "hex");
-  const decipher = crypto.createDecipheriv(
-    "aes-256-gcm",
-    key,
-    Buffer.from(data.iv, "hex"),
-  );
-  decipher.setAuthTag(Buffer.from(data.tag, "hex"));
-  const decrypted = Buffer.concat([
-    decipher.update(Buffer.from(data.content, "hex")),
-    decipher.final(),
-  ]);
-  return decrypted.toString();
-}
 
 // Utility to ensure sensitive fields are never returned
 function sanitizeProject(project: any) {
   if (!project) return project;
-  const { master_key, ...sanitized } = project;
+  const { ...sanitized } = project;
   return sanitized;
 }
 
@@ -58,46 +20,79 @@ function sanitizeProject(project: any) {
 export const listProjects = async (req: any, res: Response) => {
   try {
     const { orgId } = req.params;
-    let result;
+
+    // Parse pagination params (offset/limit) — validated and capped
+    const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+    const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+    const limitValue = rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(Math.trunc(rawLimit), 200)
+      : 200; // default to 200 when not specified (returns all for typical use)
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.trunc(rawOffset) : 0;
+
+    let countResult: any;
+    let result: any;
+
     if (req.user.is_platform_admin) {
       if (orgId) {
-        result = await pool.query(
-          `SELECT id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", created_by, created_at, org_id
-           FROM projects WHERE org_id = $1 ORDER BY created_at ASC`,
+        countResult = await query(
+          'SELECT COUNT(*) FROM projects WHERE org_id = $1',
           [orgId]
         );
+        result = await query(
+          `SELECT id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", key_rotation_required AS "keyRotationRequired", created_by, created_at, org_id
+           FROM projects WHERE org_id = $1 ORDER BY created_at ASC LIMIT $2 OFFSET $3`,
+          [orgId, limitValue, offset]
+        );
       } else {
-        result = await pool.query(
-          `SELECT id, name, description, github_repo, project_key, created_by, created_at, org_id
-           FROM projects ORDER BY created_at ASC`,
+        countResult = await query('SELECT COUNT(*) FROM projects');
+        result = await query(
+          `SELECT id, name, description, github_repo, project_key, key_rotation_required AS "keyRotationRequired", created_by, created_at, org_id
+           FROM projects ORDER BY created_at ASC LIMIT $1 OFFSET $2`,
+          [limitValue, offset]
         );
       }
     } else {
       if (orgId) {
-        result = await pool.query(
-          `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.offline_enabled AS "offlineEnabled", p.created_by, p.created_at, p.org_id
+        countResult = await query(
+          `SELECT COUNT(*) FROM projects p
+           JOIN project_members pm ON pm.project_id = p.id
+           WHERE pm.user_id = $1 AND p.org_id = $2 AND (pm.expires_at IS NULL OR pm.expires_at > now())`,
+          [req.user.id, orgId]
+        );
+        result = await query(
+          `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.offline_enabled AS "offlineEnabled", p.key_rotation_required AS "keyRotationRequired", p.created_by, p.created_at, p.org_id, pm.encrypted_project_key AS "encryptedProjectKey"
            FROM projects p
            JOIN project_members pm ON pm.project_id = p.id
            WHERE pm.user_id = $1 AND p.org_id = $2 AND (pm.expires_at IS NULL OR pm.expires_at > now())
-           ORDER BY p.created_at ASC`,
-          [req.user.id, orgId],
+           ORDER BY p.created_at ASC LIMIT $3 OFFSET $4`,
+          [req.user.id, orgId, limitValue, offset],
         );
       } else {
-        result = await pool.query(
-          `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.offline_enabled AS "offlineEnabled", p.created_by, p.created_at, p.org_id
+        countResult = await query(
+          `SELECT COUNT(*) FROM projects p
+           JOIN project_members pm ON pm.project_id = p.id
+           WHERE pm.user_id = $1 AND (pm.expires_at IS NULL OR pm.expires_at > now())`,
+          [req.user.id]
+        );
+        result = await query(
+          `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.offline_enabled AS "offlineEnabled", p.key_rotation_required AS "keyRotationRequired", p.created_by, p.created_at, p.org_id, pm.encrypted_project_key AS "encryptedProjectKey"
            FROM projects p
            JOIN project_members pm ON pm.project_id = p.id
            WHERE pm.user_id = $1 AND (pm.expires_at IS NULL OR pm.expires_at > now())
-           ORDER BY p.created_at ASC`,
-          [req.user.id],
+           ORDER BY p.created_at ASC LIMIT $2 OFFSET $3`,
+          [req.user.id, limitValue, offset],
         );
       }
     }
+
+    const total = parseInt(countResult.rows[0]?.count ?? '0', 10);
+    const projects = result.rows.map(sanitizeProject);
+
     logger.debug(
-      { userId: req.user.id, count: result.rows.length },
+      { userId: req.user.id, count: projects.length, total },
       "Projects listed",
     );
-    res.json({ projects: result.rows.map(sanitizeProject) });
+    res.json({ projects, total, count: projects.length });
   } catch (err: any) {
     logger.error(
       { err: err.message, userId: req.user.id },
@@ -109,27 +104,24 @@ export const listProjects = async (req: any, res: Response) => {
 
 // POST /projects
 export const createProject = async (req: any, res: Response) => {
-  const { name, description, github_repo } = req.body;
+  const { name, description, github_repo, encryptedProjectKey } = req.body;
   if (!name) return res.status(400).json({ error: "name is required." });
 
   logger.info({ userId: req.user.id, name }, "Creating new project");
 
   try {
     const project_key = generateProjectKey();
-    const rawMasterKey = generateMasterKey();
-    const master_key = encryptMasterKey(rawMasterKey);
 
     const { orgId } = req.params;
-    const result = await pool.query(
-      `INSERT INTO projects (name, description, github_repo, project_key, master_key, created_by, org_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", created_by, created_at, org_id`,
+    const result = await query(
+      `INSERT INTO projects (name, description, github_repo, project_key, created_by, org_id)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", key_rotation_required AS "keyRotationRequired", created_by, created_at, org_id`,
       [
         name,
         description ?? null,
         github_repo ?? null,
         project_key,
-        master_key,
         req.user.id,
         orgId || null,
       ],
@@ -137,10 +129,10 @@ export const createProject = async (req: any, res: Response) => {
 
     const project = result.rows[0];
 
-    await pool.query(
-      `INSERT INTO project_members (project_id, user_id, environments, preset_name)
-       VALUES ($1, $2, $3, $4)`,
-      [project.id, req.user.id, ["dev", "staging", "prod"], "Senior Developer"],
+    await query(
+      `INSERT INTO project_members (project_id, user_id, environments, preset_name, encrypted_project_key)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [project.id, req.user.id, ["dev", "staging", "prod"], "Senior Developer", encryptedProjectKey || null],
     );
 
     logAudit(req.user.id, project.id, "project_create", { name: project.name });
@@ -160,8 +152,26 @@ export const createProject = async (req: any, res: Response) => {
 export const getProject = async (req: any, res: Response) => {
   const { id } = req.params;
   try {
-    const projectResult = await pool.query(
-      `SELECT id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", created_by, created_at
+    // CRIT-02 FIX: Enforce membership before returning ANY project data.
+    // Without this, any authenticated user can enumerate all projects by UUID (IDOR).
+    if (!req.user.is_platform_admin) {
+      const memberCheck = await query(
+        `SELECT 1 FROM project_members
+         WHERE project_id = $1 AND user_id = $2
+         AND (expires_at IS NULL OR expires_at > now())`,
+        [id, req.user.id],
+      );
+      if (!memberCheck.rows.length) {
+        logger.warn(
+          { projectId: id, userId: req.user.id },
+          "Project access denied: user is not an active member",
+        );
+        return res.status(403).json({ error: "Access denied." });
+      }
+    }
+
+    const projectResult = await query(
+      `SELECT id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", key_rotation_required AS "keyRotationRequired", created_by, created_at
        FROM projects WHERE id = $1`,
       [id],
     );
@@ -173,12 +183,14 @@ export const getProject = async (req: any, res: Response) => {
       return res.status(404).json({ error: "Project not found." });
     }
 
-    const membersResult = await pool.query(
-      `SELECT u.id, u.email, u.name, u.is_platform_admin as global_admin, pm.environments, pm.preset_name, pm.expires_at, pm.last_active_at
+    const membersResult = await query(
+      `SELECT u.id, u.name, u.public_key as "publicKey", pm.environments, pm.preset_name, pm.expires_at, pm.last_active_at,
+              CASE WHEN pm.user_id = $2 THEN pm.encrypted_project_key ELSE NULL END as "encryptedProjectKey",
+              CASE WHEN $3 = true THEN u.email ELSE NULL END as email
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
        WHERE pm.project_id = $1`,
-      [id],
+      [id, req.user.id, req.user.is_platform_admin],
     );
 
     res.json({
@@ -197,9 +209,9 @@ export const getProject = async (req: any, res: Response) => {
 // PUT /projects/:id
 export const updateProject = async (req: any, res: Response) => {
   const { id } = req.params;
-  const { name, description, github_repo, offlineEnabled } = req.body;
+  const { name, description, github_repo, offlineEnabled, keyRotationRequired } = req.body;
   try {
-    const projectCheck = await pool.query(
+    const projectCheck = await query(
       "SELECT created_by FROM projects WHERE id = $1",
       [id],
     );
@@ -217,15 +229,16 @@ export const updateProject = async (req: any, res: Response) => {
         });
     }
 
-    const result = await pool.query(
+    const result = await query(
       `UPDATE projects SET
          name = COALESCE($1, name),
          description = COALESCE($2, description),
          github_repo = COALESCE($3, github_repo),
-         offline_enabled = COALESCE($4, offline_enabled)
-       WHERE id = $5
-       RETURNING id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled"`,
-      [name ?? null, description ?? null, github_repo ?? null, offlineEnabled ?? null, id],
+         offline_enabled = COALESCE($4, offline_enabled),
+         key_rotation_required = COALESCE($5, key_rotation_required)
+       WHERE id = $6
+       RETURNING id, name, description, github_repo, project_key, offline_enabled AS "offlineEnabled", key_rotation_required AS "keyRotationRequired"`,
+      [name ?? null, description ?? null, github_repo ?? null, offlineEnabled ?? null, keyRotationRequired ?? null, id],
     );
     if (!result.rows.length) {
       logger.warn({ projectId: id }, "Project update failed: Not found");
@@ -246,7 +259,7 @@ export const updateProject = async (req: any, res: Response) => {
 export const deleteProject = async (req: any, res: Response) => {
   const { id } = req.params;
   try {
-    const projectCheck = await pool.query(
+    const projectCheck = await query(
       "SELECT created_by FROM projects WHERE id = $1",
       [id],
     );
@@ -264,7 +277,7 @@ export const deleteProject = async (req: any, res: Response) => {
         });
     }
 
-    const result = await pool.query("DELETE FROM projects WHERE id = $1", [id]);
+    const result = await query("DELETE FROM projects WHERE id = $1", [id]);
     logAudit(req.user.id, id, "project_delete", { projectId: id });
     logger.info({ userId: req.user.id, projectId: id }, "Project deleted");
     res.json({ success: true });
@@ -280,15 +293,47 @@ export const deleteProject = async (req: any, res: Response) => {
 // POST /projects/:id/members
 export const addMember = async (req: any, res: Response) => {
   const { id: projectId } = req.params;
-  const { userId, environments, presetName, expiresAt } = req.body;
+  const { userId, environments, presetName, expiresAt, encryptedProjectKey, secretGrants } = req.body;
   if (!userId || !Array.isArray(environments)) {
     return res
       .status(400)
       .json({ error: "userId and environments[] are required." });
   }
 
+  // Validate each environment value against the allowlist
+  const VALID_ENVS = ['dev', 'staging', 'prod'];
+  const invalidEnvs = environments.filter((e: any) => !VALID_ENVS.includes(e));
+  if (invalidEnvs.length > 0) {
+    return res.status(400).json({ error: `Invalid environments: ${invalidEnvs.join(', ')}. Must be one of: ${VALID_ENVS.join(', ')}.` });
+  }
+
+  // Validate expiresAt: must be a valid future ISO date string if provided
+  let safeExpiresAt: string | null = null;
+  if (expiresAt !== undefined && expiresAt !== null) {
+    const parsed = new Date(expiresAt);
+    if (isNaN(parsed.getTime())) {
+      return res.status(400).json({ error: 'expiresAt must be a valid ISO date string.' });
+    }
+    // SEC-08 FIX: Reject expiresAt that is in the past. A past expiration
+    // would immediately invalidate the member's access, which is likely a mistake.
+    if (parsed.getTime() <= Date.now()) {
+      return res.status(400).json({ error: 'expiresAt must be in the future.' });
+    }
+    safeExpiresAt = parsed.toISOString();
+  }
+
   try {
-    const projectCheck = await pool.query(
+    // MED-NEW-04 FIX: Verify the target user exists before attempting INSERT.
+    // Without this, a FK violation exception leaks DB internals to the caller,
+    // and gives no clear signal about which entity was missing.
+    const userCheck = await query(
+      "SELECT id FROM users WHERE id = $1",
+      [userId],
+    );
+    if (!userCheck.rows.length)
+      return res.status(404).json({ error: "Target user not found." });
+
+    const projectCheck = await query(
       "SELECT created_by FROM projects WHERE id = $1",
       [projectId],
     );
@@ -304,17 +349,63 @@ export const addMember = async (req: any, res: Response) => {
         .json({ error: "Only project owners or admins can manage members." });
     }
 
-    await pool.query(
-      `INSERT INTO project_members (project_id, user_id, environments, preset_name, expires_at)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (project_id, user_id) DO UPDATE SET 
+    const result = await query(
+      `INSERT INTO project_members (project_id, user_id, environments, preset_name, expires_at, encrypted_project_key)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (project_id, user_id) DO UPDATE SET
          environments = EXCLUDED.environments,
          preset_name = EXCLUDED.preset_name,
-         expires_at = EXCLUDED.expires_at`,
-      [projectId, userId, environments, presetName || null, expiresAt || null],
+         expires_at = EXCLUDED.expires_at,
+         encrypted_project_key = EXCLUDED.encrypted_project_key
+       RETURNING *`,
+      // MED-NEW-05 FIX: the pg driver natively handles array -> JSONB conversion.
+      // Stringifying it results in a double-encoded string in the database: '"[\"dev\",\"prod\"]"'
+      [projectId, userId, environments, presetName || null, safeExpiresAt, encryptedProjectKey || null],
     );
-    logAudit(req.user.id, projectId, "member_add", {
+
+
+
+    if (secretGrants && Array.isArray(secretGrants)) {
+      // CRIT-03 FIX: Validate that ALL secretIds belong to THIS project.
+      // Without this, a project owner can inject grants for secrets in other projects.
+      const candidateIds = secretGrants
+        .filter((g: any) => g?.secretId && g?.encryptedSecretKey)
+        .map((g: any) => g.secretId);
+
+      let validSecretIdSet = new Set<string>();
+      if (candidateIds.length > 0) {
+        const validRes = await query(
+          'SELECT id FROM secrets WHERE id = ANY($1) AND project_id = $2',
+          [candidateIds, projectId],
+        );
+        validSecretIdSet = new Set(validRes.rows.map((r: any) => r.id));
+      }
+
+      for (const grant of secretGrants) {
+        if (!grant.secretId || !grant.encryptedSecretKey) continue;
+        if (!validSecretIdSet.has(grant.secretId)) {
+          logger.warn(
+            { secretId: grant.secretId, projectId, actorId: req.user.id },
+            'Rejected grant insertion: secretId does not belong to this project',
+          );
+          continue;
+        }
+        await query(
+          `INSERT INTO secret_grants (secret_id, user_id, encrypted_secret_key, can_read, can_write)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (secret_id, user_id) DO UPDATE SET
+             encrypted_secret_key = EXCLUDED.encrypted_secret_key,
+             can_read = EXCLUDED.can_read,
+             can_write = EXCLUDED.can_write`,
+          [grant.secretId, userId, grant.encryptedSecretKey, grant.canRead ?? true, grant.canWrite ?? false],
+        );
+      }
+    }
+
+
+    logAudit(req.user.id, projectId, "member_added", {
       targetUserId: userId,
+      role: "member",
       preset: presetName,
     });
     logger.info(
@@ -335,7 +426,7 @@ export const addMember = async (req: any, res: Response) => {
 export const removeMember = async (req: any, res: Response) => {
   const { id: projectId, userId } = req.params;
   try {
-    const projectCheck = await pool.query(
+    const projectCheck = await query(
       "SELECT created_by FROM projects WHERE id = $1",
       [projectId],
     );
@@ -351,10 +442,26 @@ export const removeMember = async (req: any, res: Response) => {
         .json({ error: "Only project owners or admins can manage members." });
     }
 
-    await pool.query(
+    await query(
       "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
       [projectId, userId],
     );
+    await query(
+      "DELETE FROM secret_grants WHERE user_id = $1 AND secret_id IN (SELECT id FROM secrets WHERE project_id = $2)",
+      [userId, projectId]
+    );
+
+    // SEC-06 FIX: Mark project as needing key rotation after member removal.
+    // The removed member still holds the project master key (encrypted with their
+    // public key in their local CLI config). Until the project key is rotated by
+    // a remaining member (via CLI `rotateProjectAndRevokeMember` or equivalent),
+    // the ex-member can decrypt all master-key-path secrets. This flag alerts
+    // remaining members that rotation is required.
+    await query(
+      "UPDATE projects SET key_rotation_required = TRUE WHERE id = $1",
+      [projectId],
+    );
+
     logAudit(req.user.id, projectId, "member_remove", { targetUserId: userId });
     logger.info(
       { userId: req.user.id, projectId, targetUserId: userId },
@@ -374,8 +481,8 @@ export const removeMember = async (req: any, res: Response) => {
 export const getProjectByKey = async (req: any, res: Response) => {
   const { projectKey } = req.params;
   try {
-    const result = await pool.query(
-      `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.created_at
+    const result = await query(
+      `SELECT p.id, p.name, p.description, p.github_repo, p.project_key, p.created_at, p.offline_enabled AS "offlineEnabled", p.key_rotation_required AS "keyRotationRequired", pm.encrypted_project_key as "encryptedProjectKey"
        FROM projects p
        LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
        WHERE p.project_key = $1 AND (pm.user_id = $2 OR $3 = true) 

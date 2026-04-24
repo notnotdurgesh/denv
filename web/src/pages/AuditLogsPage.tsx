@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api/client';
 import { 
   ShieldAlert, Search, 
@@ -13,10 +13,12 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useAuth } from '../context/AuthContext';
+import { Pagination, usePagination } from '../components/Pagination';
 
 export default function AuditLogsPage() {
   const { user } = useAuth();
   const [logs, setLogs] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [stats, setAuditStats] = useState<any>(null);
   
@@ -29,6 +31,8 @@ export default function AuditLogsPage() {
 
   const [projects, setProjects] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
+
+  const { page, pageSize, setPage, setPageSize, reset } = usePagination({ initialPageSize: 50 });
 
   useEffect(() => {
     loadInitialData();
@@ -48,22 +52,26 @@ export default function AuditLogsPage() {
     }
   };
 
-  const loadLogs = async () => {
+  const loadLogs = useCallback(async () => {
     setLoading(true);
     try {
       const query = new URLSearchParams();
       if (filters.projectId && filters.projectId !== 'all') query.append('projectId', filters.projectId);
       if (filters.userId && filters.userId !== 'all') query.append('userId', filters.userId);
       if (filters.action && filters.action !== 'all') query.append('action', filters.action);
+      // Server uses offset/limit, not page/limit
+      query.append('offset', String((page - 1) * pageSize));
+      query.append('limit', String(pageSize));
       
       const data = await api.request('GET', `/audit-logs?${query.toString()}`);
       setLogs(data.logs || []);
+      setTotal(data.total ?? (data.logs?.length ?? 0));
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [filters.projectId, filters.userId, filters.action, page, pageSize]);
 
   const loadStats = async () => {
     try {
@@ -74,9 +82,14 @@ export default function AuditLogsPage() {
     }
   };
 
+  // Reset to page 1 when filters change
+  useEffect(() => {
+    reset();
+  }, [filters.projectId, filters.userId, filters.action]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     loadLogs();
-  }, [filters.projectId, filters.userId, filters.action]);
+  }, [loadLogs]);
 
   const filteredLogs = logs.filter(log => 
     log.actor_name?.toLowerCase().includes(filters.search.toLowerCase()) ||
@@ -128,7 +141,7 @@ export default function AuditLogsPage() {
       </div>
 
       <Card className="p-3 rounded-xl bg-muted/10 border-border flex flex-wrap items-center gap-3">
-         <div className="relative flex-1 min-w-[300px] group">
+         <div className="relative flex-1 min-w-75 group">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground/40 group-focus-within:text-primary transition-colors" />
             <Input 
                placeholder="Search by key, user, or action..." 
@@ -139,7 +152,7 @@ export default function AuditLogsPage() {
          </div>
          
          <Select value={filters.projectId} onValueChange={v => setFilters({...filters, projectId: v})}>
-            <SelectTrigger className="w-[180px] h-9 rounded-lg bg-background border-border font-bold text-sm uppercase tracking-widest">
+            <SelectTrigger className="w-45 h-9 rounded-lg bg-background border-border font-bold text-sm uppercase tracking-widest">
                <div className="flex items-center gap-2"><LayoutGrid size={13} /> <SelectValue placeholder="Projects" /></div>
             </SelectTrigger>
             <SelectContent className="rounded-xl border-border shadow-xl">
@@ -150,7 +163,7 @@ export default function AuditLogsPage() {
 
          {user?.isAdmin && (
             <Select value={filters.userId} onValueChange={v => setFilters({...filters, userId: v})}>
-               <SelectTrigger className="w-[180px] h-9 rounded-lg bg-background border-border font-bold text-sm uppercase tracking-widest">
+               <SelectTrigger className="w-45 h-9 rounded-lg bg-background border-border font-bold text-sm uppercase tracking-widest">
                   <div className="flex items-center gap-2"><UserIcon size={13} /> <SelectValue placeholder="Users" /></div>
                </SelectTrigger>
                <SelectContent className="rounded-xl border-border shadow-xl">
@@ -161,7 +174,7 @@ export default function AuditLogsPage() {
          )}
 
          <Select value={filters.action} onValueChange={v => setFilters({...filters, action: v})}>
-            <SelectTrigger className="w-[180px] h-9 rounded-lg bg-background border-border font-bold text-sm uppercase tracking-widest">
+            <SelectTrigger className="w-45 h-9 rounded-lg bg-background border-border font-bold text-sm uppercase tracking-widest">
                <div className="flex items-center gap-2"><Terminal size={13} /> <SelectValue placeholder="Actions" /></div>
             </SelectTrigger>
             <SelectContent className="rounded-xl border-border shadow-xl">
@@ -184,7 +197,7 @@ export default function AuditLogsPage() {
                <div className="col-span-3 text-right">Timestamp</div>
             </div>
 
-            <div className="divide-y divide-border max-h-[800px] overflow-y-auto">
+            <div className="divide-y divide-border max-h-200 overflow-y-auto">
                {loading ? (
                   [1,2,3,4,5].map(i => (
                      <div key={i} className="px-6 py-4 grid grid-cols-12 gap-4 animate-pulse">
@@ -257,6 +270,21 @@ export default function AuditLogsPage() {
           </div>
         </div>
         
+        {/* Pagination */}
+        {total > 0 && (
+          <div className="px-6 py-3 border-t border-border bg-muted/5">
+            <Pagination
+              page={page}
+              total={total}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              pageSizeOptions={[25, 50, 100, 200]}
+              loading={loading}
+            />
+          </div>
+        )}
+
         <div className="p-5 bg-muted/5 flex justify-center border-t border-border">
            <div className="flex items-center gap-3 text-xs font-bold text-muted-foreground/20 uppercase tracking-widest">
               Secured Lifecycle // Immutable

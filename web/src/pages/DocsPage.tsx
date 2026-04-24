@@ -193,7 +193,7 @@ const sections: DocSection[] = [
               body: (
                 <>
                   <p className="mb-2">Define your identity and security tokens in <InlineCode>server/.env</InlineCode>.</p>
-                  <CodeBlock label="env">{`# Toggle public registration for SaaS mode\nPUBLIC_REGISTRATION_ENABLED=false\n\n# Security secrets\nSERVER_SECRET=<64_char_hex>\nJWT_SECRET=<64_char_hex>`}</CodeBlock>
+                  <CodeBlock label="env">{`# Toggle public registration for SaaS mode\nPUBLIC_REGISTRATION_ENABLED=false\n\n# Security secrets\nSERVER_SECRET=<64_char_hex>`}</CodeBlock>
                 </>
               )
             },

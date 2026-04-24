@@ -3,6 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api/client";
 import { motion } from "framer-motion";
+import { generateRSAKeyPair, deriveKeyFromPassword, encryptSymmetric, decryptSymmetric, generateRandomHex, importPrivateKey } from "../lib/crypto";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,10 +26,14 @@ export default function LoginPage() {
   const [isSetup, setIsSetup] = useState(false);
   const [publicRegEnabled, setPublicRegEnabled] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
-  const [form, setForm] = useState({ email: "", name: "", password: "" });
+  const [form, setForm] = useState({ email: "", name: "", password: "", mfaCode: "" });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [initLoading, setInitLoading] = useState(true);
+  
+  // MFA state
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [tempToken, setTempToken] = useState("");
 
   useEffect(() => {
     if (user) {
@@ -51,13 +57,84 @@ export default function LoginPage() {
     setLoading(true);
     try {
       if (isRegistering || isSetup) {
+        // Generate RSA Key Pair
+        const { publicKeyPem, privateKeyPem } = await generateRSAKeyPair();
+        // Encrypt private key with password
+        const saltHex = await generateRandomHex(16);
+        const wrapKey = await deriveKeyFromPassword(form.password, saltHex);
+
+        const encryptedPrivateKeyData = await encryptSymmetric(privateKeyPem, wrapKey);
+        const encryptedPrivateKeyStr = JSON.stringify({ ...encryptedPrivateKeyData, salt: saltHex });
+
         await api.register({
           email: form.email,
           name: form.name,
           password: form.password,
+          publicKey: publicKeyPem,
+          encryptedPrivateKey: encryptedPrivateKeyStr
+        });
+        
+        const loginData = await api.login({ email: form.email, password: form.password });
+        const cryptoKey = await importPrivateKey(privateKeyPem, false);
+        await login({
+          ...loginData.user,
+          privateKey: cryptoKey,
+          publicKey: publicKeyPem
+        });
+      } else {
+        const data = await api.login({ email: form.email, password: form.password });
+        
+        if (data.mfaRequired) {
+          setMfaRequired(true);
+          setTempToken(data.tempToken);
+          setLoading(false);
+          return;
+        }
+
+        if (!data.user.encryptedPrivateKey || !data.user.publicKey) {
+          throw new Error("User missing E2EE keys. Please re-register.");
+        }
+        
+        const encryptedKeyObj = JSON.parse(data.user.encryptedPrivateKey);
+        const saltHex = encryptedKeyObj.salt || "00000000000000000000000000000000";
+        const wrapKey = await deriveKeyFromPassword(form.password, saltHex);
+        const privateKeyPem = await decryptSymmetric(encryptedKeyObj, wrapKey);
+        const cryptoKey = await importPrivateKey(privateKeyPem, false);
+        
+        // Pass it to context to save in state and IndexedDB
+        await login({
+          ...data.user,
+          privateKey: cryptoKey
         });
       }
-      await login(form.email, form.password);
+      navigate("/dashboard");
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMfaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const data = await api.verifyMfaLogin({ tempToken, code: form.mfaCode });
+      if (!data.user.encryptedPrivateKey || !data.user.publicKey) {
+        throw new Error("User missing E2EE keys. Please re-register.");
+      }
+
+      const encryptedKeyObj = JSON.parse(data.user.encryptedPrivateKey);
+      const saltHex = encryptedKeyObj.salt || "00000000000000000000000000000000";
+      const wrapKey = await deriveKeyFromPassword(form.password, saltHex);
+      const privateKeyPem = await decryptSymmetric(encryptedKeyObj, wrapKey);
+      const cryptoKey = await importPrivateKey(privateKeyPem, false);
+      
+      await login({
+        ...data.user,
+        privateKey: cryptoKey
+      });
       navigate("/dashboard");
     } catch (err: any) {
       setError(err.message);
@@ -237,6 +314,48 @@ export default function LoginPage() {
           SECURE PROTOCOL // AES-256-GCM ENCRYPTED
         </div>
       </motion.div>
+
+      {/* MFA Dialog */}
+      <Dialog open={mfaRequired} onOpenChange={setMfaRequired}>
+        <DialogContent className="sm:max-w-md rounded-2xl bg-card border-border">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold tracking-tight text-foreground">Two-Factor Authentication</DialogTitle>
+            <DialogDescription>
+              Enter the 6-digit code from your authenticator app to continue.
+            </DialogDescription>
+          </DialogHeader>
+          <form id="mfa-form" onSubmit={handleMfaSubmit} className="space-y-4 py-4">
+            <div className="space-y-2">
+              <Label htmlFor="mfaCode" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Authenticator Code</Label>
+              <Input
+                id="mfaCode"
+                placeholder="000000"
+                className="h-12 rounded-lg bg-background border-border px-4 text-center tracking-widest text-lg font-mono"
+                value={form.mfaCode}
+                onChange={(e) => setForm((p) => ({ ...p, mfaCode: e.target.value.replace(/\D/g, '').slice(0, 6) }))}
+                required
+                maxLength={6}
+                autoFocus
+              />
+            </div>
+            {error && (
+              <Alert variant="destructive" className="rounded-xl bg-destructive/5 border-destructive/20 py-3">
+                <AlertDescription className="font-medium text-sm">{error}</AlertDescription>
+              </Alert>
+            )}
+          </form>
+          <DialogFooter>
+            <Button
+              form="mfa-form"
+              type="submit"
+              className="w-full h-11 rounded-lg font-bold"
+              disabled={loading || form.mfaCode.length !== 6}
+            >
+              {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : "Verify Identity"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

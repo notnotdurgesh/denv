@@ -19,7 +19,10 @@ function extractToken(req: Request): string | null {
     .map(c => c.trim())
     .find(c => c.startsWith(`${SESSION_COOKIE}=`));
 
-  return match ? (match.split('=')[1] as string) : null;
+  // MIN-01 FIX: Use slice(1).join('=') instead of [1] to preserve base64 cookie values
+  // that may contain '=' padding characters.
+  return match ? match.split('=').slice(1).join('=') : null;
+
 }
 
 export const requireAuth = async (req: any, res: Response, next: NextFunction) => {
@@ -52,7 +55,7 @@ export const requireAuth = async (req: any, res: Response, next: NextFunction) =
 
 export const requireAdmin = (req: any, res: Response, next: NextFunction) => {
   if (!req.user?.is_platform_admin) {
-    logger.warn({ user: req.user?.email, path: req.path }, 'Admin access requirement failed');
+    logger.warn({ userId: req.user?.id, path: req.path }, 'Admin access requirement failed');
     return res.status(403).json({ error: 'Admin access required.' });
   }
   next();

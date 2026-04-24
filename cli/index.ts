@@ -26,6 +26,19 @@ import { assertEnvironment, ALLOWED_ENVIRONMENTS } from "./src/utils/environment
 import { api } from "./src/utils/api";
 
 import { version } from "./package.json";
+import {
+  setSecretCommand,
+  setOrganizationSecretCommand,
+  updateSecretPermissionsCommand,
+  pullSecretsCommand,
+  migrateLegacySecretsCommand,
+} from "./src/commands/secret";
+import {
+  createProjectCommand,
+  addMemberCommand,
+  revokeMemberCommand,
+  linkGithubRepoCommand,
+} from "./src/commands/project";
 
 function printError(message: string, hint?: string) {
   console.error(pc.red("Error:"), message);
@@ -218,6 +231,12 @@ program
   .option("-e, --email <email>", "User email")
   .option("-p, --password <password>", "User password")
   .action(async (options) => {
+    // LOW-03: Warn when password is supplied as a CLI flag.
+    // Plaintext flags are visible in 'ps aux', shell history, and log aggregators.
+    // Interactive prompt (default) is always safer; use --password only in trusted automation.
+    if (options.password) {
+      console.warn(pc.yellow('⚠️  Warning: --password is visible in process lists and shell history. Use interactive prompt when possible.'));
+    }
     try {
       await performLogin(options.email, options.password);
     } catch {
@@ -235,6 +254,11 @@ program
   .option("--env <env>", "Default environment for workspace operations")
   .action(async (options) => {
     p.intro(pc.bgCyan(pc.black(" synkrypt init ")));
+
+    // LOW-03: Warn when password is supplied as a CLI flag (consistent with login command).
+    if (options.password) {
+      console.warn(pc.yellow('⚠️  Warning: --password is visible in process lists and shell history. Use interactive prompt when possible.'));
+    }
 
     try {
       await performLogin(options.email, options.password);
@@ -496,13 +520,37 @@ program
         batchSize,
       );
 
-      if (offlineEnabled) {
-        saveSecretCache(project.projectId, environment, secretsData.secrets);
+      // BUG-01 FIX: Detect E2EE secret objects and skip them rather than writing
+      // "[object Object]" to the .env file. The simple `pull` flow uses the server's
+      // master-key decrypt path (for can_view secrets). If the server returns an object
+      // it means this secret is E2EE-only and requires a private key to decrypt.
+      // Use `synkrypt run` for full E2EE injection, or `synkrypt secret pull` for
+      // E2EE-aware .env generation.
+      const plainSecrets: Record<string, string> = {};
+      let skippedE2eeCount = 0;
+      for (const [k, v] of Object.entries(secretsData.secrets)) {
+        if (typeof v === 'string') {
+          plainSecrets[k] = v;
+        } else if (v !== null && typeof v === 'object') {
+          skippedE2eeCount++;
+          // Do not write object — it would corrupt the .env file
+        }
       }
 
-      const lines = Object.entries(secretsData.secrets).map(([key, val]) => `${key}=${val}`);
+      // BUG-08 FIX: Save only string (plaintext-decrypted) secrets to offline cache.
+      if (offlineEnabled) {
+        saveSecretCache(project.projectId, environment, plainSecrets);
+      }
+
+      const lines = Object.entries(plainSecrets).map(([key, val]) => `${key}=${val}`);
       fs.writeFileSync(".env", lines.join("\n") + "\n");
       console.log(` Wrote ${lines.length} viewable secrets to .env`);
+      if (skippedE2eeCount > 0) {
+        console.warn(
+          `⚠️  Skipped ${skippedE2eeCount} E2EE-encrypted secret(s) that require a private key to decrypt.`,
+        );
+        console.warn(`   Use 'synkrypt run' to inject them directly, or 'synkrypt secret pull' for E2EE-aware .env generation.`);
+      }
       console.log(
         `⚠️  Note: Restricted secrets (can_view=false) are omitted. Use 'run' to inject them.`,
       );
@@ -538,7 +586,7 @@ program
     try {
       const content = fs.readFileSync(filePath, "utf8");
       const lines = content.split(/\r?\n/);
-      const secrets: { key: string; value: string; type: string }[] = [];
+      const rawSecrets: { key: string; value: string }[] = [];
 
       for (const line of lines) {
         const trimmed = line.trim();
@@ -558,22 +606,50 @@ program
           value = value.slice(1, -1);
         }
 
-        secrets.push({ key, value, type: "env" });
+        rawSecrets.push({ key, value });
       }
 
-      if (secrets.length === 0) {
+      if (rawSecrets.length === 0) {
         console.log(" No valid environment variables found to push.");
         return;
       }
 
+      // Encrypt each secret with a per-secret AES key and build grants for all members
+      const { encryptSymmetric, encryptAsymmetric } = await import("./src/utils/crypto");
+      const { apiFetch } = await import("./src/utils/api");
+      const crypto = await import("crypto");
+
+      const [projectData, meData] = await Promise.all([
+        apiFetch<{ project: any; members: Array<{ id: string; publicKey: string; environments: string[] }> }>(
+          `/projects/${project.projectId}/members`
+        ),
+        apiFetch<{ user: { id: string } }>('/auth/me'),
+      ]);
+
+      const members = projectData.members || [];
+
+      const encryptedSecrets = await Promise.all(rawSecrets.map(async ({ key, value }) => {
+        const secretKey = crypto.randomBytes(32).toString("hex");
+        const encryptedValue = encryptSymmetric(value, secretKey);
+        const secretKeyGrants = members
+          .filter(m => m.publicKey)
+          .map(m => ({
+            userId: m.id,
+            encryptedSecretKey: encryptAsymmetric(secretKey, m.publicKey),
+            canRead: true,
+            canWrite: true,
+          }));
+        return { key, encryptedValue, secretKeyGrants, type: "env" };
+      }));
+
       await api.bulkUpsertSecrets(project.projectId, {
         environment,
-        secrets,
+        secrets: encryptedSecrets,
         isPersonal: !!options.personal,
       });
 
       console.log(
-        ` Successfully pushed ${secrets.length} secrets to '${environment}' environment.`,
+        ` Successfully pushed ${encryptedSecrets.length} secrets to '${environment}' environment.`,
       );
     } catch (err: any) {
       console.error(` Failed to push secrets: ${err.message}`);
@@ -584,8 +660,15 @@ program
   .command("logout")
   .description("Clear the local session and logout from the server")
   .action(async () => {
+    try {
+      // Call server to invalidate the session in DB + Redis + in-memory cache.
+      // Best-effort: local session is always cleared even if the server call fails.
+      await api.logout();
+    } catch {
+      // Server may be unreachable — still clear local session.
+    }
     deleteSession();
-    console.log(" Logged out successfully. Local session cleared.");
+    console.log(" Logged out successfully. Local session cleared and server session invalidated.");
   });
 
 program
@@ -641,7 +724,7 @@ function resolveSecretBatchSize(cliBatchSize?: number) {
 }
 
 async function fetchPagedSecretData(
-  fetchPage: (offset: number, limit: number) => Promise<{ secrets: Record<string, string>; restrictedValues?: string[]; count?: number }>,
+  fetchPage: (offset: number, limit: number) => Promise<{ secrets: Record<string, any>; count?: number }>,
   batchSize: number,
 ) {
   if (!batchSize) {
@@ -650,14 +733,12 @@ async function fetchPagedSecretData(
 
   let offset = 0;
   const combined = {
-    secrets: {} as Record<string, string>,
-    restrictedValues: [] as string[],
+    secrets: {} as Record<string, any>,
   };
 
   while (true) {
     const page = await fetchPage(offset, batchSize);
     Object.assign(combined.secrets, page.secrets || {});
-    if (page.restrictedValues?.length) combined.restrictedValues.push(...page.restrictedValues);
 
     const pageCount = page.count ?? Object.keys(page.secrets || {}).length;
     if (pageCount === 0 || pageCount < batchSize) break;
@@ -698,16 +779,17 @@ program
     }
 
     try {
-      let secretsData: any;
+      let secretsData: { secrets: Record<string, any> };
       if (options.offline) {
         if (!cached) {
           throw new Error("No offline cache available for this project and environment.");
         }
-        secretsData = { secrets: cached.secrets, restrictedValues: cached.restrictedValues || [] };
+        // Offline cache stores only already-decrypted plaintext values
+        secretsData = { secrets: cached.secrets };
         console.log("Using offline cache for command injection.");
       } else {
         try {
-          secretsData = await fetchPagedSecretData(
+          const rawData = await fetchPagedSecretData(
             (offset, limit) => api.runSecrets(project.projectId, environment, {
               limit: limit || undefined,
               offset: offset || undefined,
@@ -716,13 +798,61 @@ program
             batchSize,
           );
 
+          // Decrypt E2EE secrets: server returns { encryptedValue, encryptedSecretKey } objects
+          // for grant-based secrets, or plain strings for master-key secrets.
+          // We must decrypt before injection and before caching.
+          const { decryptSymmetric, decryptAsymmetric } = await import("./src/utils/crypto");
+          const { getUsablePrivateKey } = await import("./src/utils/config");
+          const { apiFetch } = await import("./src/utils/api");
+
+          let privateKey: string;
+          let projectKeyHex: string | null = null;
+          try {
+            privateKey = getUsablePrivateKey();
+            const [projectData, meData] = await Promise.all([
+              apiFetch<{ project: any; members: Array<{ id: string; encryptedProjectKey: string | null }> }>(
+                `/projects/${project.projectId}/members`
+              ),
+              apiFetch<{ user: { id: string } }>('/auth/me'),
+            ]);
+            const currentUserId = meData.user?.id;
+            const currentMember = projectData.members?.find(m => m.id === currentUserId);
+            if (currentMember?.encryptedProjectKey) {
+              projectKeyHex = decryptAsymmetric(privateKey, currentMember.encryptedProjectKey);
+            }
+          } catch {
+            privateKey = '';
+          }
+
+          const decryptedSecrets: Record<string, string> = {};
+          for (const [key, secret] of Object.entries(rawData.secrets)) {
+            if (typeof secret === 'string') {
+              decryptedSecrets[key] = secret;
+            } else if (secret && typeof secret === 'object' && secret.encryptedValue) {
+              try {
+                const aesKeyHex = secret.encryptedSecretKey && privateKey
+                  ? decryptAsymmetric(privateKey, secret.encryptedSecretKey)
+                  : projectKeyHex;
+                if (aesKeyHex) {
+                  decryptedSecrets[key] = decryptSymmetric(secret.encryptedValue, aesKeyHex);
+                } else {
+                  console.warn(` Warning: Skipping '${key}' — no decryptable key material.`);
+                }
+              } catch (e: any) {
+                console.warn(` Warning: Failed to decrypt '${key}': ${e.message}`);
+              }
+            }
+          }
+
+          secretsData = { secrets: decryptedSecrets };
+
           if (offlineEnabled) {
-            saveSecretCache(project.projectId, environment, secretsData.secrets, secretsData.restrictedValues || []);
+            saveSecretCache(project.projectId, environment, decryptedSecrets);
           }
         } catch (err: any) {
           if (offlineEnabled && cached) {
             console.warn("Server unavailable — falling back to local offline cache.");
-            secretsData = { secrets: cached.secrets, restrictedValues: cached.restrictedValues || [] };
+            secretsData = { secrets: cached.secrets };
           } else {
             throw err;
           }
@@ -744,47 +874,17 @@ program
       );
 
       const [command, ...args] = cmdArgs;
-      const restrictedValues = (secretsData.restrictedValues || []) as string[];
-      const useMasking = restrictedValues.length > 0;
 
       const child = spawn(command, args, {
-        stdio: useMasking ? ["inherit", "pipe", "pipe"] : "inherit",
+        stdio: "inherit",
         env: injectedEnv,
+        // Only use shell if explicitly requested — shell=true is a command injection vector
         shell: !!options.shell,
       });
 
-      if (!useMasking) {
-        child.on("exit", (code) => {
-          process.exit(code ?? 0);
-        });
-        child.on("error", (err) => {
-          console.error(` Command execution failed: ${err.message}`);
-          process.exit(1);
-        });
-        return;
-      }
-
-      const mask = (data: Buffer) => {
-        let str = data.toString();
-        for (const val of restrictedValues) {
-          if (!val || val.length < 3) continue;
-          const escaped = val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const re = new RegExp(escaped, "g");
-          str = str.replace(re, "[SYNKRYPT_RESTRICTED]");
-        }
-        return str;
-      };
-
-      child.stdout?.on("data", (data) => {
-        process.stdout.write(mask(data));
-      });
-
-      child.stderr?.on("data", (data) => {
-        process.stderr.write(mask(data));
-      });
-
       child.on("exit", (code) => {
-        process.exit(code ?? 0);
+        // code is null when the process was killed by a signal — exit non-zero to signal failure.
+        process.exit(code ?? 1);
       });
       child.on("error", (err) => {
         console.error(` Command execution failed: ${err.message}`);
@@ -794,6 +894,7 @@ program
       console.error(` Failed to run command: ${err.message}`);
     }
   });
+
 
 const contextCommand = program
   .command("context")
@@ -853,12 +954,16 @@ contextCommand
     const environment = action === "clear-cache" ? resolveEnvironment(options.env) : undefined;
 
     if (action === "status") {
-      console.log(`Offline support is ${getProjectOfflineEnabled(project) ? "enabled" : "disabled"} for project ${projectId}.`);
+      const offlineEnabled = getProjectOfflineEnabled(project);
+      console.log(`Offline cache support: ${offlineEnabled ? "enabled" : "disabled"}`);
       return;
     }
 
     if (action === "clear-cache") {
-      if (!environment) return;
+      if (!environment) {
+        console.error("Environment is required for clear-cache action. Use --env <env>");
+        process.exit(1);
+      }
       clearSecretCache(projectId, environment);
       console.log(`Cleared offline secret cache for ${environment}.`);
       return;
@@ -879,6 +984,170 @@ contextCommand
     }
   });
 
+// ─── Secret Commands ──────────────────────────────────────────────────────────────
+
+const secretCommand = program
+  .command("secret")
+  .description("Manage secrets");
+
+secretCommand
+  .command("set <keyValuePair>")
+  .description("Set a secret (format: KEY=VALUE)")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--read-users <users>", "Comma-separated user IDs for read access")
+  .option("--write-users <users>", "Comma-separated user IDs for write access")
+  .action((keyValuePair, options) => {
+    setSecretCommand(keyValuePair, options);
+  });
+
+secretCommand
+  .command("set-org <keyValuePair>")
+  .description("Set an organization-level secret (format: KEY=VALUE)")
+  .option("--org <orgId>", "Organization ID")
+  .option("--project <projectId>", "Project ID")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--read-users <users>", "Comma-separated user IDs for read access")
+  .option("--write-users <users>", "Comma-separated user IDs for write access")
+  .action((keyValuePair, options) => {
+    setOrganizationSecretCommand(keyValuePair, options);
+  });
+
+secretCommand
+  .command("update-permissions <key>")
+  .description("Update secret access permissions")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--read-users <users>", "Comma-separated user IDs for read access")
+  .option("--write-users <users>", "Comma-separated user IDs for write access")
+  .action((key, options) => {
+    updateSecretPermissionsCommand(key, options);
+  });
+
+secretCommand
+  .command("pull")
+  .description("Pull secrets with E2EE decryption to .env file")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .action((options) => {
+    pullSecretsCommand(options);
+  });
+
+secretCommand
+  .command("migrate")
+  .description("Migrate legacy secrets to per-secret grant mode")
+  .option("-e, --env <env>", "Environment to migrate (dev, staging, prod)")
+  .option("--all", "Migrate all environments")
+  .action((options) => {
+    migrateLegacySecretsCommand(options);
+  });
+
+// ─── Project Commands ─────────────────────────────────────────────────────────────
+
+const projectCommand = program
+  .command("project")
+  .description("Manage projects");
+
+projectCommand
+  .command("create <name>")
+  .description("Create a new project")
+  .option("--org <orgId>", "Organization ID (required)")
+  .action((name, options) => {
+    createProjectCommand(name, options);
+  });
+
+projectCommand
+  .command("add-member <userId>")
+  .description("Add a member to the current project")
+  .option("--role <role>", "Role/preset for the member")
+  .option("--template <template>", "Access preset template")
+  .option("--environments <envs>", "Comma-separated environments (default: dev,staging,prod)")
+  .action((userId, options) => {
+    addMemberCommand(userId, options);
+  });
+
+projectCommand
+  .command("revoke-member <userId>")
+  .description("Revoke a member from the current project (rotates all keys)")
+  .action((userId) => {
+    revokeMemberCommand(userId);
+  });
+
+projectCommand
+  .command("link-github")
+  .description("Link a GitHub repository to the current project")
+  .option("--repo <repo>", "Repository in owner/name format")
+  .action((options) => {
+    linkGithubRepoCommand(options);
+  });
+
+// ─── Organization Commands ──────────────────────────────────────────────────────
+
+const orgCommand = program
+  .command("org")
+  .description("Manage organizations");
+
+orgCommand
+  .command("list")
+  .description("List all organizations")
+  .action(async () => {
+    try {
+      const data = await api.listOrgs() as { orgs?: Array<{ id: string; name: string }>; total?: number };
+      const orgs = data.orgs || [];
+      if (orgs.length === 0) {
+        console.log("No organizations found.");
+        return;
+      }
+      console.log("Organizations:");
+      for (const org of orgs) {
+        console.log(`- ${org.name} (${org.id})`);
+      }
+    } catch (err: any) {
+      console.error(` Failed to list organizations: ${err.message}`);
+    }
+  });
+
+orgCommand
+  .command("create <name>")
+  .description("Create a new organization")
+  .action(async (name) => {
+    try {
+      const data = await api.createOrg({ name }) as { org: { id: string; name: string } };
+      console.log(` Created organization '${data.org.name}' (${data.org.id})`);
+    } catch (err: any) {
+      console.error(` Failed to create organization: ${err.message}`);
+    }
+  });
+
+orgCommand
+  .command("add-member <orgId> <userId>")
+  .description("Add a member to an organization")
+  .option("--role <role>", "Role (member, admin)", "member")
+  .action(async (orgId, userId, options) => {
+    try {
+      const { apiFetch } = await import("./src/utils/api");
+      await apiFetch(`/orgs/${orgId}/members`, {
+        method: "POST",
+        body: JSON.stringify({ userId, role: options.role || "member" }),
+      });
+      console.log(` Added ${userId} to organization ${orgId}`);
+    } catch (err: any) {
+      console.error(` Failed to add org member: ${err.message}`);
+    }
+  });
+
+orgCommand
+  .command("remove-member <orgId> <userId>")
+  .description("Remove a member from an organization")
+  .action(async (orgId, userId) => {
+    try {
+      const { apiFetch } = await import("./src/utils/api");
+      await apiFetch(`/orgs/${orgId}/members/${userId}`, {
+        method: "DELETE",
+      });
+      console.log(` Removed ${userId} from organization ${orgId}`);
+    } catch (err: any) {
+      console.error(` Failed to remove org member: ${err.message}`);
+    }
+  });
+
 program
   .command("update")
   .description("Update the DenV CLI to the latest version")
@@ -887,6 +1156,47 @@ program
     const isWindows = process.platform === "win32";
     const installBase =
       process.env.SYNKRYPT_INSTALL_BASE_URL || "https://synkrypt.abhilaksharora.com";
+
+    // MED-NEW-07 FIX: Validate installBase to prevent code execution via a tampered env var.
+    // The base URL is used directly in a shell command (curl ... | bash / irm ... | iex).
+    // Reject any value that is not a valid HTTPS URL to the expected domain.
+    (() => {
+      let parsedBase: URL;
+      try {
+        parsedBase = new URL(installBase);
+      } catch {
+        printError(
+          "SYNKRYPT_INSTALL_BASE_URL is not a valid URL.",
+          "Must be a valid HTTPS URL, e.g. https://synkrypt.abhilaksharora.com",
+        );
+        process.exit(1);
+        return;
+      }
+      if (parsedBase.protocol !== 'https:') {
+        printError(
+          "SYNKRYPT_INSTALL_BASE_URL must use HTTPS.",
+          "Non-HTTPS update sources are not permitted for security reasons.",
+        );
+        process.exit(1);
+      }
+      // Reject any characters that could break out of the shell command
+      if (/[;&|`$(){}\[\]<>\'\"\\]/.test(installBase)) {
+        printError(
+          "SYNKRYPT_INSTALL_BASE_URL contains invalid characters.",
+          "The URL must not contain shell metacharacters.",
+        );
+        process.exit(1);
+      }
+    })();
+
+    // SECURITY: Validate version format before using in shell command.
+    // options.version is user-controlled; without this check a value like
+    // `'; rm -rf /` would be injected into the shell:true spawn command.
+    if (options.version && !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?$/.test(options.version)) {
+      printError("Invalid version format. Use semver format, e.g. 1.2.3 or 1.2.3-beta.1");
+      process.exit(1);
+    }
+
     const versionParam = options.version
       ? `?version=${encodeURIComponent(options.version)}`
       : "";

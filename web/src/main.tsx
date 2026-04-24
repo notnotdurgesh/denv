@@ -67,6 +67,9 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/" element={<LandingPage />} />
               <Route path="/login" element={<LoginPage />} />
 
+              {/* LOW-02 NOTE: /docs is intentionally PUBLIC — no authentication required.
+                  DocsPage must NEVER render user-specific data, session tokens, or API keys
+                  sourced from context. If that changes, wrap this route in ProtectedRoute. */}
               <Route element={<AppLayout />}>
                 <Route path="/docs" element={<DocsPage />} />
               </Route>

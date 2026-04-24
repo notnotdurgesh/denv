@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api/client';
 import { 
   Briefcase, FileText, Download, Eye, EyeOff, 
@@ -11,29 +11,40 @@ import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Pagination, usePagination } from '../components/Pagination';
 
 export default function VaultPage() {
   const { toast } = useToast();
   const [assets, setAssets] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [revealed, setRevealed] = useState<Record<string, string | null>>({});
   const [viewing, setViewing] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadAssets();
-  }, []);
+  const { page, pageSize, setPage, setPageSize, reset } = usePagination({ initialPageSize: 20 });
 
-  const loadAssets = async () => {
+  const loadAssets = useCallback(async () => {
+    setLoading(true);
     try {
-      const data = await api.listMyAssets();
+      const data = await api.listMyAssets(page, pageSize);
       setAssets(data.assets || []);
+      setTotal(data.total ?? (data.assets?.length ?? 0));
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, pageSize]);
+
+  useEffect(() => {
+    loadAssets();
+  }, [loadAssets]);
+
+  // Reset to page 1 when search changes (client-side filter)
+  useEffect(() => {
+    reset();
+  }, [search]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleView = async (id: string) => {
     if (revealed[id]) {
@@ -69,6 +80,7 @@ export default function VaultPage() {
     }
   };
 
+  // Client-side search filter on current page
   const filteredAssets = assets.filter(a => 
     a.name.toLowerCase().includes(search.toLowerCase()) || 
     a.type.toLowerCase().includes(search.toLowerCase())
@@ -94,7 +106,7 @@ export default function VaultPage() {
          <Card className="p-6 rounded-2xl bg-card border-border flex items-center justify-between group shadow-sm">
             <div>
                <p className="text-xs uppercase tracking-widest text-muted-foreground font-bold mb-1">Stored Assets</p>
-               <h4 className="text-3xl font-bold tracking-tight">{assets.length}</h4>
+               <h4 className="text-3xl font-bold tracking-tight">{total}</h4>
             </div>
             <div className="h-12 w-12 rounded-xl bg-primary/5 text-primary flex items-center justify-center">
                <Briefcase className="size-6" />
@@ -211,6 +223,21 @@ export default function VaultPage() {
             </TableBody>
           </Table>
         </div>
+
+        {/* Pagination */}
+        {total > 0 && (
+          <div className="px-6 py-3 border-t border-border bg-muted/5">
+            <Pagination
+              page={page}
+              total={total}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              loading={loading}
+            />
+          </div>
+        )}
+
         <div className="p-8 bg-muted/5 flex justify-center border-t border-border">
            <div className="flex items-center gap-3 text-sm font-bold text-muted-foreground/30 uppercase tracking-widest">
               <Info className="size-4" /> Secure Identity Store // Encrypted with Server Root

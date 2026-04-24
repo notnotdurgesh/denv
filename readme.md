@@ -106,7 +106,6 @@ Set up your `server/.env`:
 PORT=2809
 DATABASE_URL=postgresql://user:pass@localhost:5432/synkrypt
 SERVER_SECRET=<64_char_hex_root_key>
-JWT_SECRET=<64_char_hex_key>
 ```
 
 ### Launch

@@ -10,7 +10,6 @@ export type SecretCachePayload = {
   projectId: string;
   environment: string;
   secrets: Record<string, string>;
-  restrictedValues?: string[];
   cachedAt: number;
   expiresAt: number;
 };
@@ -24,12 +23,19 @@ function getCacheFilePath(projectId: string, environment: string) {
 function getEncryptionKey(): Buffer | null {
   const envKey = process.env.SYNKRYPT_SECRET_CACHE_KEY;
   if (envKey && envKey.length > 0) {
-    return crypto.createHash("sha256").update(envKey).digest();
+    // MED-03 FIX: Derive cache key from env var using PBKDF2 instead of raw SHA-256.
+    // Raw SHA-256 is a fast hash; an attacker who steals the cache file and knows
+    // the derivation input can crack the key nearly instantly.
+    // PBKDF2 with 100,000 iterations adds meaningful work factor.
+    return crypto.pbkdf2Sync(envKey, 'synkrypt-offline-cache-v1', 100000, 32, 'sha256');
   }
 
   try {
     const privateKey = getUsablePrivateKey();
-    return crypto.createHash("sha256").update(privateKey).digest();
+    // MED-03 FIX: Apply PBKDF2 to the private key PEM as well.
+    // If the private key is the derivation input, a fast SHA-256 means that
+    // anyone with the private key can also decrypt all cache files immediately.
+    return crypto.pbkdf2Sync(privateKey, 'synkrypt-offline-cache-v1', 100000, 32, 'sha256');
   } catch {
     return null;
   }
@@ -62,7 +68,6 @@ export function saveSecretCache(
   projectId: string,
   environment: string,
   secrets: Record<string, string>,
-  restrictedValues: string[] = [],
 ): boolean {
   ensureDirs();
   if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
@@ -71,7 +76,6 @@ export function saveSecretCache(
     projectId,
     environment,
     secrets,
-    restrictedValues,
     cachedAt: Date.now(),
     expiresAt: Date.now() + CACHE_TTL_SECONDS * 1000,
   };

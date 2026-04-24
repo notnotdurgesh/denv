@@ -1,93 +1,96 @@
-import pool from '../db/db';
-import type { DenVEnvironment } from '../utils/environment';
+import { query } from '../db/db';
 import logger from '../utils/logger';
 
-type EffectiveAccess = {
+// CRIT-05 FIX: Rewritten to use actual schema columns.
+// Previous version referenced non-existent columns/tables:
+//   projects.organization_id  → actually: projects.org_id
+//   organization_members.organization_id → actually: organization_members.org_id
+//   project_members.role → does NOT exist in schema
+//   project_members.assigned_rule_template_id → does NOT exist
+//   rule_template_rules table → does NOT exist
+
+export type EffectiveAccess = {
   canRead: boolean;
   canWrite: boolean;
   source: string;
-  projectRole: string | null;
   orgRole: string | null;
-  ruleTemplateId: string | null;
+  environments: string[];
 };
 
+/**
+ * Resolve effective access for a user on a project+environment pair.
+ * Returns null if the user has no membership at project level.
+ */
 export async function getProjectMemberAccess(
   projectId: string,
   userId: string,
-  environment: DenVEnvironment
+  environment: string,
 ): Promise<EffectiveAccess | null> {
   try {
-    const result = await pool.query(
+    const result = await query(
       `SELECT
-         p.organization_id,
-         pm.role AS project_role,
-         pm.assigned_rule_template_id,
-         om.role AS org_role,
-         rtr.can_read,
-         rtr.can_write
+         p.org_id,
+         pm.environments,
+         pm.expires_at,
+         om.role AS org_role
        FROM projects p
        LEFT JOIN project_members pm
          ON pm.project_id = p.id AND pm.user_id = $2
+         AND (pm.expires_at IS NULL OR pm.expires_at > now())
        LEFT JOIN organization_members om
-         ON om.organization_id = p.organization_id AND om.user_id = $2
-       LEFT JOIN rule_template_rules rtr
-         ON rtr.rule_template_id = pm.assigned_rule_template_id AND rtr.environment = $3
+         ON om.org_id = p.org_id AND om.user_id = $2
        WHERE p.id = $1`,
-      [projectId, userId, environment]
+      [projectId, userId],
     );
 
-    if (result.rows.length === 0) {
-      logger.warn({ projectId, userId }, 'Policy evaluation: Project not found');
+    if (!result.rows.length) {
+      logger.warn({ projectId, userId }, 'Policy evaluation: project not found');
       return null;
     }
 
     const row = result.rows[0];
-    if (!row.project_role || !row.org_role) {
-      logger.debug({ projectId, userId }, 'Policy evaluation: No direct membership found');
+
+    // No active project membership
+    if (!row.environments) {
+      logger.debug({ projectId, userId }, 'Policy evaluation: no active project membership');
       return null;
     }
 
-    let access: EffectiveAccess;
+    const orgRole: string | null = row.org_role ?? null;
+    const environments: string[] = row.environments ?? [];
 
-    if (['owner', 'admin', 'moderator'].includes(row.org_role) || ['project_admin', 'project_maintainer'].includes(row.project_role)) {
-      access = {
-        canRead: true,
-        canWrite: true,
-        source: 'admin-bypass',
-        projectRole: row.project_role,
-        orgRole: row.org_role,
-        ruleTemplateId: row.assigned_rule_template_id || null,
-      };
-    } else if (row.assigned_rule_template_id) {
-      access = {
-        canRead: Boolean(row.can_read),
-        canWrite: Boolean(row.can_write),
-        source: 'rule-template',
-        projectRole: row.project_role,
-        orgRole: row.org_role,
-        ruleTemplateId: row.assigned_rule_template_id,
-      };
-    } else if (row.project_role === 'project_viewer') {
-      access = {
-        canRead: true,
-        canWrite: false,
-        source: 'project-role',
-        projectRole: row.project_role,
-        orgRole: row.org_role,
-        ruleTemplateId: null,
-      };
-    } else {
-      access = {
-        canRead: true,
-        canWrite: true,
-        source: 'project-role',
-        projectRole: row.project_role,
-        orgRole: row.org_role,
-        ruleTemplateId: null,
-      };
-    }
+    // MED-04 DOCUMENTED DESIGN DECISION: Org owners and admins bypass environment
+    // scoping and receive full read+write access to ALL environments (including 'prod')
+    // in all projects under their organization.
+    //
+    // RATIONALE: Org admins have organizational oversight responsibility. Scoping them
+    // out of prod would prevent incident response (e.g., a prod secret is broken and
+    // the developer with prod access is unavailable). This is an explicit trust decision.
+    //
+    // SECURITY IMPLICATION: Any user with org 'owner' or 'admin' role has implicit
+    // prod access to every project secret in the org. Do NOT grant org admin to
+    // contractors or temporary contributors. Use project-level membership for them.
+    //
+    // If you want org admins to also be environment-scoped (stricter model), change:
+    //   const hasEnvAccess = isOrgAdmin || environments.includes(environment);
+    // to:
+    //   const hasEnvAccess = environments.includes(environment);
+    // and update canWrite accordingly.
+    const isOrgAdmin = orgRole === 'owner' || orgRole === 'admin';
+    const hasEnvAccess = isOrgAdmin || environments.includes(environment);
 
-    logger.debug({ projectId, userId, env: environment, source: access.source, canRead: access.canRead, canWrite: access.canWrite }, 'Policy evaluated');
+    const access: EffectiveAccess = {
+      canRead: hasEnvAccess,
+      canWrite: isOrgAdmin ? true : hasEnvAccess,
+      source: isOrgAdmin ? 'org-admin-bypass' : 'project-membership',
+      orgRole,
+      environments,
+    };
+
+    logger.debug(
+      { projectId, userId, environment, source: access.source, canRead: access.canRead, canWrite: access.canWrite },
+      'Policy evaluated',
+    );
     return access;
   } catch (err: any) {
     logger.error({ err: err.message, projectId, userId }, 'Policy evaluation failed');
@@ -95,23 +98,21 @@ export async function getProjectMemberAccess(
   }
 }
 
+/**
+ * Get the organization role of a user. Returns null if not a member.
+ */
 export async function getOrganizationMemberRole(
-  organizationId: string,
-  userId: string
+  orgId: string,
+  userId: string,
 ): Promise<string | null> {
   try {
-    const result = await pool.query(
-      'SELECT role FROM organization_members WHERE organization_id = $1 AND user_id = $2',
-      [organizationId, userId]
+    const result = await query(
+      'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+      [orgId, userId],
     );
-
-    if (result.rows.length === 0) {
-      return null;
-    }
-
-    return result.rows[0].role as string;
+    return result.rows.length ? (result.rows[0].role as string) : null;
   } catch (err: any) {
-    logger.error({ err: err.message, organizationId, userId }, 'Failed to fetch org member role');
+    logger.error({ err: err.message, orgId, userId }, 'Failed to fetch org member role');
     return null;
   }
 }

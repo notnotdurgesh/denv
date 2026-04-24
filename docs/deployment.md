@@ -28,7 +28,6 @@ Create a `.env` file in the `server/` directory:
 # /var/www/synkrypt/server/.env
 DATABASE_URL=postgresql://user:password@localhost:5432/synkrypt
 SERVER_SECRET=your_64_char_hex_secret
-JWT_SECRET=your_other_64_char_hex_secret
 CORS_ORIGIN=https://vault.yourdomain.com
 PORT=2809
 ```

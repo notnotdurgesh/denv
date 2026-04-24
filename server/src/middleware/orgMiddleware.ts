@@ -1,5 +1,5 @@
 import type { Response, NextFunction } from 'express';
-import pool from '../db/db';
+import { query } from '../db/db';
 import logger from '../utils/logger';
 
 export const requireOrgRole = (roles: string[]) => {
@@ -11,12 +11,15 @@ export const requireOrgRole = (roles: string[]) => {
     }
 
     try {
-      // System admins skip these checks
-      if (req.user?.role === 'admin') {
+      // Platform admins bypass org role checks.
+      // IMPORTANT: The user object from authMiddleware uses `is_platform_admin` (boolean),
+      // NOT `role === 'admin'`. The old check `req.user?.role === 'admin'` always evaluated
+      // to false since the role field does not exist on the user object from this auth system.
+      if (req.user?.is_platform_admin) {
         return next();
       }
 
-      const result = await pool.query(
+      const result = await query(
         'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
         [orgId, req.user.id]
       );

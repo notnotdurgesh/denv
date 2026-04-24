@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
-import pool, { logAudit } from '../db/db';
+import { query, logAudit } from '../db/db';
+import logger from '../utils/logger';
 
 // ── Encryption Helpers (Using SERVER_SECRET) ────────────────────────────────
 
@@ -32,13 +33,32 @@ function decrypt(data: { iv: string; content: string; tag: string }): string {
 // GET /user-assets — List assets for the logged-in user
 export const listMyAssets = async (req: any, res: Response) => {
   try {
-    const result = await pool.query(
-      'SELECT id, name, type, metadata, created_at FROM user_assets WHERE user_id = $1 ORDER BY created_at DESC',
+    const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+    const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+    const limitValue = rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(Math.trunc(rawLimit), 200) : undefined;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.trunc(rawOffset) : 0;
+
+    const countResult = await query(
+      'SELECT COUNT(*) FROM user_assets WHERE user_id = $1',
       [req.user.id]
     );
-    res.json({ assets: result.rows });
-  } catch (err) {
-    console.error(err);
+    const total = parseInt(countResult.rows[0].count, 10);
+
+    let sql = 'SELECT id, name, type, metadata, created_at FROM user_assets WHERE user_id = $1 ORDER BY created_at DESC';
+    const params: any[] = [req.user.id];
+    if (limitValue !== undefined) {
+      params.push(limitValue, offset);
+      sql += ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
+    } else if (offset > 0) {
+      params.push(offset);
+      sql += ` OFFSET $${params.length}`;
+    }
+
+    const result = await query(sql, params);
+    res.json({ assets: result.rows, total, count: result.rows.length });
+  } catch (err: any) {
+    logger.error({ err: err.message, userId: req.user.id }, 'Failed to list user assets');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };
@@ -48,14 +68,14 @@ export const getAsset = async (req: any, res: Response) => {
   const { id } = req.params;
   try {
     // Admins can see any asset, users can only see their own
-    let query = 'SELECT * FROM user_assets WHERE id = $1';
-    const params = [id];
-    if (req.user.role !== 'admin') {
-      query += ' AND user_id = $2';
+    let sqlQuery = 'SELECT * FROM user_assets WHERE id = $1';
+    const params: any[] = [id];
+    if (!req.user.is_platform_admin) {
+      sqlQuery += ' AND user_id = $2';
       params.push(req.user.id);
     }
 
-    const result = await pool.query(query, params);
+    const result = await query(sqlQuery, params);
     if (!result.rows.length) return res.status(404).json({ error: 'Asset not found.' });
 
     const asset = result.rows[0];
@@ -63,8 +83,8 @@ export const getAsset = async (req: any, res: Response) => {
 
     logAudit(req.user.id, null, 'user_asset_access', { assetId: id, name: asset.name });
     res.json({ ...asset, value });
-  } catch (err) {
-    console.error(err);
+  } catch (err: any) {
+    logger.error({ err: err.message, assetId: id, userId: req.user.id }, 'Failed to get user asset');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };
@@ -73,7 +93,7 @@ export const getAsset = async (req: any, res: Response) => {
 export const issueAsset = async (req: any, res: Response) => {
   let { userId, name, type, value, metadata } = req.body;
   
-  if (req.user.role !== 'admin') {
+  if (!req.user.is_platform_admin) {
      userId = req.user.id; // Non-admins can only issue to themselves
   }
 
@@ -81,17 +101,18 @@ export const issueAsset = async (req: any, res: Response) => {
 
   try {
     const encrypted = encrypt(String(value));
-    const result = await pool.query(
+    const result = await query(
       `INSERT INTO user_assets (user_id, name, type, encrypted_value, metadata, issued_by)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, name, type, metadata, created_at`,
-      [userId, name, type || 'file', JSON.stringify(encrypted), metadata || {}, req.user.id]
+      // BUG-02 variant FIX: Do NOT call JSON.stringify() — pg driver auto-serializes objects for JSONB columns.
+      [userId, name, type || 'file', encrypted, metadata || {}, req.user.id]
     );
 
     logAudit(req.user.id, null, 'user_asset_issue', { targetUserId: userId, name });
     res.status(201).json({ asset: result.rows[0] });
-  } catch (err) {
-    console.error(err);
+  } catch (err: any) {
+    logger.error({ err: err.message, userId: req.user.id, targetUserId: userId }, 'Failed to issue user asset');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };
@@ -100,16 +121,16 @@ export const issueAsset = async (req: any, res: Response) => {
 export const revokeAsset = async (req: any, res: Response) => {
   const { id } = req.params;
   try {
-    const result = await pool.query(
-      'DELETE FROM user_assets WHERE id = $1' + (req.user.role !== 'admin' ? ' AND user_id = $2' : '') + ' RETURNING *',
-      req.user.role !== 'admin' ? [id, req.user.id] : [id]
+    const result = await query(
+      'DELETE FROM user_assets WHERE id = $1' + (!req.user.is_platform_admin ? ' AND user_id = $2' : '') + ' RETURNING *',
+      !req.user.is_platform_admin ? [id, req.user.id] : [id]
     );
     if (result.rowCount === 0) return res.status(404).json({ error: 'Asset not found.' });
 
     logAudit(req.user.id, null, 'user_asset_revoke', { assetId: id, name: result.rows[0].name });
     res.json({ success: true });
-  } catch (err) {
-    console.error(err);
+  } catch (err: any) {
+    logger.error({ err: err.message, assetId: id, userId: req.user.id }, 'Failed to revoke user asset');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };
@@ -118,13 +139,32 @@ export const revokeAsset = async (req: any, res: Response) => {
 export const listUserAssets = async (req: any, res: Response) => {
   const { id } = req.params;
   try {
-    const result = await pool.query(
-      'SELECT id, name, type, metadata, created_at FROM user_assets WHERE user_id = $1 ORDER BY created_at DESC',
+    const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+    const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+    const limitValue = rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(Math.trunc(rawLimit), 200) : undefined;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.trunc(rawOffset) : 0;
+
+    const countResult = await query(
+      'SELECT COUNT(*) FROM user_assets WHERE user_id = $1',
       [id]
     );
-    res.json({ assets: result.rows });
-  } catch (err) {
-    console.error(err);
+    const total = parseInt(countResult.rows[0].count, 10);
+
+    let sql = 'SELECT id, name, type, metadata, created_at FROM user_assets WHERE user_id = $1 ORDER BY created_at DESC';
+    const params: any[] = [id];
+    if (limitValue !== undefined) {
+      params.push(limitValue, offset);
+      sql += ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
+    } else if (offset > 0) {
+      params.push(offset);
+      sql += ` OFFSET $${params.length}`;
+    }
+
+    const result = await query(sql, params);
+    res.json({ assets: result.rows, total, count: result.rows.length });
+  } catch (err: any) {
+    logger.error({ err: err.message, targetUserId: id }, 'Failed to list assets for user');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };

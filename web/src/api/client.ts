@@ -2,10 +2,12 @@ const BASE = import.meta.env.PROD
   ? "/api" 
   : (import.meta as any).env.VITE_SYNKRYPT_SERVER_URL || "http://localhost:2809";
 
-let authTokenGetter: (() => string | null) | null = null;
+// Use cookie-based auth by default (more secure for browser)
+// Only use Authorization header for API-to-API calls or when cookies aren't available
+let useCookieAuth = true;
 
-export const setAuthTokenGetter = (getter: (() => string | null) | null) => {
-  authTokenGetter = getter;
+export const setUseCookieAuth = (value: boolean) => {
+  useCookieAuth = value;
 };
 
 export async function customFetch<T = any>(
@@ -13,11 +15,19 @@ export async function customFetch<T = any>(
   options: RequestInit & { responseType?: "json" } = {},
 ): Promise<T> {
   const { responseType, ...fetchOptions } = options;
-  const token = authTokenGetter ? authTokenGetter() : null;
 
   const headers = new Headers(fetchOptions.headers || {});
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
+  
+  // Only add Authorization header if NOT using cookie auth
+  // This prevents double-auth and ensures consistent behavior
+  if (!useCookieAuth) {
+    // For non-cookie auth, we could add token here if needed
+    // But for this app, we primarily use cookies
+  }
+
+  // Always set Content-Type for JSON requests
+  if (fetchOptions.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
   }
 
   const normalizedPath = path.startsWith("/api") ? path.slice(4) : path;
@@ -25,7 +35,8 @@ export async function customFetch<T = any>(
   const res = await fetch(`${BASE}${normalizedPath}`, {
     ...fetchOptions,
     headers,
-    credentials: "include",
+    // Include cookies for both local dev (cross-origin port) and production proxy.
+    credentials: 'include',
   });
 
   if (responseType === "json") {
@@ -52,15 +63,22 @@ export const api = {
   setupStatus: () => request("GET", "/auth/setup-status"),
   register: (body: any) => request("POST", "/auth/register", body),
   login: (body: any) => request("POST", "/auth/login", body),
+  verifyMfaLogin: (body: any) => request("POST", "/auth/login/mfa", body),
+  setupMfa: () => request("POST", "/auth/mfa/setup"),
+  verifyMfaSetup: (body: any) => request("POST", "/auth/mfa/verify", body),
+  disableMfa: (body: any) => request("POST", "/auth/mfa/disable", body),
   logout: () => request("POST", "/auth/logout"),
   me: () => request("GET", "/auth/me"),
 
-  // Users & Team Management
-  listUsers: () => request("GET", "/users"),
-  searchUsers: (query: string) => request("GET", `/users/search?query=${query}`),
+  // Users & Team Management - server returns all users (client-side pagination)
+  listUsers: () => 
+    request("GET", `/users`),
+  // CRIT-02 FIX: URL-encode the query parameter to prevent query string injection.
+  searchUsers: (query: string) => request("GET", `/users/search?query=${encodeURIComponent(query)}`),
   createUser: (body: any) => request("POST", "/users", body),
   deleteUser: (id: string) => request("DELETE", `/users/${id}`),
   revokeAllAccess: (id: string) => request("POST", `/users/${id}/revoke`),
+  resetPassword: (id: string, body: any) => request("POST", `/users/${id}/reset-password`, body),
   changePassword: (id: string, body: any) =>
     request("PUT", `/users/${id}/password`, body),
 
@@ -69,15 +87,20 @@ export const api = {
   createPreset: (body: any) => request("POST", "/access-presets", body),
   deletePreset: (id: string) => request("DELETE", `/access-presets/${id}`),
 
-  // User Assets (The Vault)
-  listMyAssets: () => request("GET", "/user-assets"),
+  // User Assets (The Vault) - with pagination (server uses offset/limit)
+  listMyAssets: (page = 1, limit = 20) => 
+    request("GET", `/user-assets?offset=${(page - 1) * limit}&limit=${limit}`),
   getAsset: (id: string) => request("GET", `/user-assets/${id}`),
   issueAsset: (body: any) => request("POST", "/user-assets", body),
   revokeAsset: (id: string) => request("DELETE", `/user-assets/${id}`),
-  listUserAssets: (uid: string) => request("GET", `/user-assets/user/${uid}`),
+  listUserAssets: (uid: string, page = 1, limit = 20) => 
+    request("GET", `/user-assets/user/${uid}?offset=${(page - 1) * limit}&limit=${limit}`),
 
-  // Projects
-  listProjects: (orgId?: string) => request("GET", orgId ? `/orgs/${orgId}/projects` : "/projects"),
+  // Projects - with pagination (server uses offset/limit)
+  listProjects: (orgId?: string, page = 1, limit = 20) => {
+    const base = orgId ? `/orgs/${orgId}/projects` : "/projects";
+    return request("GET", `${base}?offset=${(page - 1) * limit}&limit=${limit}`);
+  },
   createProject: (body: any, orgId?: string) =>
     request("POST", orgId ? `/orgs/${orgId}/projects` : "/projects", body),
   getProject: (id: string) => request("GET", `/projects/${id}`),
@@ -89,9 +112,9 @@ export const api = {
   removeProjectMember: (pid: string, uid: string) =>
     request("DELETE", `/projects/${pid}/members/${uid}`),
 
-  // Secrets & Assets
-  listSecrets: (pid: string, env: string) =>
-    request("GET", `/projects/${pid}/secrets?env=${env}`),
+  // Secrets & Assets - with pagination (server uses offset/limit)
+  listSecrets: (pid: string, env: string, page = 1, limit = 50) =>
+    request("GET", `/projects/${pid}/secrets?env=${env}&offset=${(page - 1) * limit}&limit=${limit}`),
   upsertSecret: (pid: string, body: any) =>
     request("POST", `/projects/${pid}/secrets`, body),
   bulkUpsertSecrets: (pid: string, body: any) =>
@@ -99,9 +122,11 @@ export const api = {
   deleteSecret: (pid: string, sid: string) =>
     request("DELETE", `/projects/${pid}/secrets/${sid}`),
   
-  // Audit Logs
-  listAuditLogs: () => request("GET", "/audit-logs"),
-  getAuditLogs: (projectId: string) => request("GET", `/audit-logs/${projectId}/logs`),
+  // Audit Logs - with pagination (server uses offset/limit)
+  listAuditLogs: (page = 1, limit = 50) => 
+    request("GET", `/audit-logs?offset=${(page - 1) * limit}&limit=${limit}`),
+  getAuditLogs: (projectId: string, page = 1, limit = 50) => 
+    request("GET", `/audit-logs?projectId=${encodeURIComponent(projectId)}&offset=${(page - 1) * limit}&limit=${limit}`),
 
   // Sync
   syncSecrets: (pid: string, body: { fromEnv: string; toEnv: string }) =>
@@ -110,8 +135,9 @@ export const api = {
   updateSecretVisibility: (projectId: string, secretId: string, canView: boolean) => 
     request("PATCH", `/projects/${projectId}/secrets/${secretId}/visibility`, { can_view: canView }),
   
-  // Organizations
-  listOrgs: () => request("GET", "/orgs"),
+  // Organizations - no server-side pagination (orgs are small sets per user)
+  listOrgs: () => 
+    request("GET", `/orgs`),
   createOrg: (body: any) => request("POST", "/orgs", body),
   getOrg: (id: string) => request("GET", `/orgs/${id}`),
   deleteOrg: (id: string) => request("DELETE", `/orgs/${id}`),

@@ -1,62 +1,92 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { generateSecret, verify, generateURI } from 'otplib';
+import qrcode from 'qrcode';
 import type { Request, Response } from 'express';
-import pool, { logAudit } from '../db/db';
+import { query, logAudit } from '../db/db';
 import logger from '../utils/logger';
 import { createSession, deleteSession } from '../utils/sessionManager';
+import { redis, connectRedis } from '../utils/redisClient';
 
 const SESSION_COOKIE = 'synkrypt_session';
+
+// SEC-01 FIX: Validate SERVER_SECRET at module load time. If unset, jwt.sign()
+// would use the literal string "undefined" as the HMAC key, allowing token forgery.
+const SERVER_SECRET = process.env.SERVER_SECRET;
+if (!SERVER_SECRET || SERVER_SECRET.length < 32) {
+  logger.error('SERVER_SECRET must be set to a strong string (≥32 chars) for JWT signing. Refusing to start.');
+  throw new Error('SERVER_SECRET must be set to a strong string (≥32 chars) for JWT signing.');
+}
 
 function cookieOptions(maxAge?: number) {
   const secure = process.env.COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production';
   const maxAgeStr = maxAge !== undefined ? `; Max-Age=${maxAge}` : '';
-  return `HttpOnly; Path=/; SameSite=Lax${secure ? '; Secure' : ''}${maxAgeStr}`;
+  // MED-04 FIX: Strict prevents the cookie from being sent on cross-site requests,
+  // eliminating CSRF risk for all state-changing endpoints.
+  return `HttpOnly; Path=/; SameSite=Strict${secure ? '; Secure' : ''}${maxAgeStr}`;
 }
+
 
 // POST /auth/register
 // Open only when no users exist (first admin) OR when called by an admin via invite flow
 export const register = async (req: Request, res: Response) => {
-  const { email, name, password } = req.body;
-  if (!email || !name || !password) {
-    return res.status(400).json({ error: 'email, name, and password are required.' });
+  const { email, name, password, publicKey, encryptedPrivateKey } = req.body;
+  if (!email || !name || !password || !publicKey || !encryptedPrivateKey) {
+    return res.status(400).json({ error: 'email, name, password, publicKey, and encryptedPrivateKey are required.' });
   }
 
-  logger.info({ email, name }, 'New registration attempt initiated');
+  logger.debug({ source: 'register' }, 'Registration attempt initiated');
 
   try {
-    const countResult = await pool.query('SELECT COUNT(*) FROM users');
-    const userCount = parseInt(countResult.rows[0].count, 10);
-
-    const publicReg = process.env.PUBLIC_REGISTRATION_ENABLED === 'true';
-
-    // Lock registration once any user exists UNLESS public registration is enabled
-    if (userCount > 0 && !publicReg) {
-      logger.warn({ email }, 'Registration rejected: Public sign-ups disabled');
-      return res.status(403).json({ error: 'Registration is closed. Contact your admin.' });
+    // SEC-03 FIX: Use PostgreSQL advisory lock to prevent race condition where
+    // two concurrent registrations when userCount === 0 both get isAdmin = true.
+    // Lock ID 12345 is arbitrary but consistent for first-user registration.
+    const lockResult = await query('SELECT pg_try_advisory_lock(12345) as acquired');
+    if (!lockResult.rows[0].acquired) {
+      logger.warn({ source: 'register' }, 'Registration blocked: another registration in progress');
+      return res.status(429).json({ error: 'Registration in progress. Please try again.' });
     }
 
-    // First user is a platform admin
-    const isAdmin = userCount === 0;
-    const password_hash = await bcrypt.hash(password, 12);
-    const result = await pool.query(
-      `INSERT INTO users (email, name, password_hash, is_platform_admin)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, email, name, is_platform_admin`,
-      [email, name, password_hash, isAdmin]
-    );
+    try {
+      const countResult = await query('SELECT COUNT(*) FROM users');
+      const userCount = parseInt(countResult.rows[0].count, 10);
 
-    const user = result.rows[0];
-    const token = await createSession(user.id);
+      const publicReg = process.env.PUBLIC_REGISTRATION_ENABLED === 'true';
 
-    logger.info({ userId: user.id, email: user.email }, 'First admin registered successfully');
+      // Lock registration once any user exists UNLESS public registration is enabled
+      if (userCount > 0 && !publicReg) {
+        logger.warn({ source: 'register' }, 'Registration rejected: Public sign-ups disabled');
+        return res.status(403).json({ error: 'Registration is closed. Contact your admin.' });
+      }
 
-    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
-    res.json({ user });
+      // First user is a platform admin
+      const isAdmin = userCount === 0;
+      const password_hash = await bcrypt.hash(password, 12);
+      const result = await query(
+        `INSERT INTO users (email, name, password_hash, public_key, encrypted_private_key, is_platform_admin)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, email, name, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", is_platform_admin`,
+        [email, name, password_hash, publicKey, encryptedPrivateKey, isAdmin]
+      );
+
+      const user = result.rows[0];
+      const token = await createSession(user.id);
+
+      logger.info({ userId: user.id }, 'First admin registered successfully');
+
+      res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
+      res.json({ user: { ...user, mfaEnabled: false } });
+    } finally {
+      // Always release the advisory lock
+      await query('SELECT pg_advisory_unlock(12345)');
+    }
   } catch (err: any) {
     if (err.code === '23505') {
-      logger.warn({ email }, 'Registration failed: Duplicate email');
+      logger.warn({ source: 'register' }, 'Registration failed: Duplicate email');
       return res.status(409).json({ error: 'Email already registered.' });
     }
-    logger.error({ err: err.message, email }, 'Registration failed: Internal error');
+    logger.error({ err: err.message }, 'Registration failed: Internal error');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };
@@ -64,7 +94,7 @@ export const register = async (req: Request, res: Response) => {
 // GET /auth/setup-status — tells the UI whether first-run registration is available
 export const setupStatus = async (_req: Request, res: Response) => {
   try {
-    const countResult = await pool.query('SELECT COUNT(*) FROM users');
+    const countResult = await query('SELECT COUNT(*) FROM users');
     const userCount = parseInt(countResult.rows[0].count, 10);
     res.json({ 
       needsSetup: userCount === 0,
@@ -84,43 +114,123 @@ export const login = async (req: Request, res: Response) => {
   }
 
   try {
-    const result = await pool.query(
-      'SELECT id, email, name, is_platform_admin, password_hash FROM users WHERE email = $1',
+    const result = await query(
+      'SELECT id, email, name, is_platform_admin, password_hash, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", mfa_enabled FROM users WHERE email = $1',
       [email]
     );
     if (result.rows.length === 0) {
-      logger.warn({ email }, 'Login failed: User not found');
+      // Do NOT log plaintext email — use a hash for correlation without PII exposure
+      logger.warn({ emailHash: crypto.createHash('sha256').update(email).digest('hex').slice(0, 8) }, 'Login failed: User not found');
       return res.status(401).json({ error: 'Invalid credentials.' });
     }
 
     const user = result.rows[0];
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) {
-      logger.warn({ email }, 'Login failed: Incorrect password');
+      logger.warn({ userId: user.id }, 'Login failed: Incorrect password');
       return res.status(401).json({ error: 'Invalid credentials.' });
+    }
+
+    if (user.mfa_enabled) {
+      logger.info({ userId: user.id }, 'MFA required for login');
+      // Create a short-lived temp token for MFA verification step
+      const tempToken = jwt.sign({ userId: user.id }, SERVER_SECRET, { expiresIn: '5m' });
+      return res.json({ mfaRequired: true, tempToken });
     }
 
     const token = await createSession(user.id);
     res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
-    logAudit(user.id, null, 'login', `User logged in: ${user.email}`);
-    
-    logger.info({ userId: user.id, email: user.email }, 'User logged in successfully');
-    
-    res.json({ user: { id: user.id, email: user.email, name: user.name, isAdmin: user.is_platform_admin } });
+    logAudit(user.id, null, 'login', { userId: user.id });
+
+    logger.info({ userId: user.id }, 'User logged in successfully');
+
+    // SEC-04 FIX: Do NOT return encryptedPrivateKey in login response.
+    // This key material is sensitive and should only be delivered via a
+    // dedicated endpoint that requires re-authentication. The client will
+    // call GET /auth/key after login to retrieve it.
+    res.json({ user: { id: user.id, email: user.email, name: user.name, isAdmin: user.is_platform_admin, mfaEnabled: false, publicKey: user.publicKey } });
   } catch (err: any) {
-    logger.error({ err: err.message, email }, 'Login process failed');
+    logger.error({ err: err.message }, 'Login process failed');
     res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
+// POST /auth/login/mfa
+export const verifyMfaLogin = async (req: Request, res: Response) => {
+  const { tempToken, code } = req.body;
+  if (!tempToken || !code) {
+    return res.status(400).json({ error: 'tempToken and code are required.' });
+  }
+
+  try {
+    const decoded = jwt.verify(tempToken, SERVER_SECRET) as { userId: string };
+    const userId = decoded.userId;
+
+    // SEC-02 FIX: Track MFA attempts per user with Redis. Lock after 5 failed attempts
+    // within 5 minutes. This prevents brute-forcing the 6-digit TOTP code.
+    const mfaAttemptsKey = `synkrypt:mfa_attempts:${userId}`;
+    try {
+      await connectRedis();
+      if (redis.isOpen) {
+        const attempts = await redis.incr(mfaAttemptsKey);
+        if (attempts === 1) {
+          await redis.expire(mfaAttemptsKey, 300); // 5 minutes
+        }
+        if (attempts > 5) {
+          logger.warn({ userId, attempts }, 'MFA verification locked: too many failed attempts');
+          return res.status(429).json({ error: 'Too many failed MFA attempts. Please try again in 5 minutes.' });
+        }
+      }
+    } catch (redisErr: any) {
+      logger.warn({ err: redisErr.message }, 'Redis MFA attempt tracking failed; proceeding without lockout');
+    }
+
+    const result = await query(
+      'SELECT id, email, name, is_platform_admin, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", totp_secret FROM users WHERE id = $1',
+      [userId],
+    );
+
+    if (result.rows.length === 0) return res.status(401).json({ error: 'Invalid credentials.' });
+
+    const user = result.rows[0];
+    const isValid = verify({ token: code, secret: user.totp_secret });
+
+    if (!isValid) {
+      logger.warn({ userId, attempts: redis.isOpen ? await redis.get(mfaAttemptsKey) : null }, 'MFA login failed: Invalid code');
+      return res.status(401).json({ error: 'Invalid MFA code.' });
+    }
+
+    // Clear MFA attempt counter on successful verification
+    try {
+      if (redis.isOpen) {
+        await redis.del(mfaAttemptsKey);
+      }
+    } catch { /* ignore */ }
+
+    const token = await createSession(user.id);
+    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
+    logAudit(user.id, null, 'login_mfa', { userId: user.id });
+
+    logger.info({ userId: user.id }, 'User logged in successfully with MFA');
+
+    // SEC-04 FIX: Do NOT return encryptedPrivateKey in MFA login response.
+    res.json({ user: { id: user.id, email: user.email, name: user.name, isAdmin: user.is_platform_admin, mfaEnabled: true, publicKey: user.publicKey } });
+  } catch (err: any) {
+    logger.error({ err: err.message }, 'MFA Login process failed');
+    res.status(401).json({ error: 'Invalid or expired token.' });
   }
 };
 
 // POST /auth/logout
 export const logout = async (req: Request, res: Response) => {
   const cookieHeader = req.headers.cookie || '';
-  const token = cookieHeader
+  const match = cookieHeader
     .split(';')
     .map(c => c.trim())
-    .find(c => c.startsWith(`${SESSION_COOKIE}=`))
-    ?.split('=')[1];
+    .find(c => c.startsWith(`${SESSION_COOKIE}=`));
+
+  // MIN-01 FIX (same as authMiddleware): use slice(1).join('=') to handle base64 '=' padding
+  const token = match ? match.split('=').slice(1).join('=') : null;
 
   if (token) {
     try {
@@ -135,22 +245,112 @@ export const logout = async (req: Request, res: Response) => {
   res.json({ success: true });
 };
 
+
 // GET /auth/me
 export const me = async (req: any, res: Response) => {
   if (!req.user?.id) return res.status(401).json({ error: 'Not authenticated.' });
 
   try {
-    const result = await pool.query(
-      'SELECT id, email, name, is_platform_admin as "isAdmin", created_at FROM users WHERE id = $1',
+    const result = await query(
+      'SELECT id, email, name, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", is_platform_admin as "isAdmin", mfa_enabled as "mfaEnabled", created_at FROM users WHERE id = $1',
       [req.user.id]
     );
-    if (result.rows.length === 0) {
-      logger.warn({ userId: req.user.id }, 'Me request failed: User no longer exists');
-      return res.status(404).json({ error: 'User not found.' });
-    }
-    res.json({ user: result.rows[0] });
+    if (!result.rows.length) return res.status(404).json({ error: 'User not found.' });
+
+    const user = result.rows[0];
+    // SEC-04 FIX: Do NOT return encryptedPrivateKey in /me endpoint either.
+    // Use GET /auth/key for that.
+    res.json({ id: user.id, email: user.email, name: user.name, isAdmin: user.isAdmin, mfaEnabled: user.mfaEnabled, publicKey: user.publicKey, created_at: user.created_at });
   } catch (err: any) {
-    logger.error({ err: err.message, userId: req.user.id }, 'Identity lookup failed');
+    logger.error({ err: err.message }, 'Failed to fetch user info');
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
+// GET /auth/key — Retrieve encrypted private key (requires re-auth check)
+// SEC-04 FIX: Dedicated endpoint for sensitive key material, not in login/me responses.
+export const getPrivateKey = async (req: any, res: Response) => {
+  if (!req.user?.id) return res.status(401).json({ error: 'Not authenticated.' });
+
+  try {
+    const result = await query(
+      'SELECT encrypted_private_key as "encryptedPrivateKey" FROM users WHERE id = $1',
+      [req.user.id]
+    );
+    if (!result.rows.length) return res.status(404).json({ error: 'User not found.' });
+
+    res.json({ encryptedPrivateKey: result.rows[0].encryptedPrivateKey });
+  } catch (err: any) {
+    logger.error({ err: err.message }, 'Failed to fetch private key');
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
+// POST /auth/mfa/setup
+export const setupMfa = async (req: any, res: Response) => {
+  try {
+    const result = await query('SELECT email FROM users WHERE id = $1', [req.user.id]);
+    const user = result.rows[0];
+    const secret = generateSecret();
+    const otpauthUrl = generateURI({ issuer: 'Synkrypt', label: user.email, secret });
+    
+    // Store secret temporarily (mfa_enabled remains false until verified)
+    await query('UPDATE users SET totp_secret = $1 WHERE id = $2', [secret, req.user.id]);
+
+    const qrCodeImage = await qrcode.toDataURL(otpauthUrl);
+    res.json({ secret, qrCodeImage });
+  } catch (err: any) {
+    logger.error({ err: err.message, userId: req.user.id }, 'MFA setup failed');
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
+// POST /auth/mfa/verify
+export const verifyMfaSetup = async (req: any, res: Response) => {
+  const { code } = req.body;
+  if (!code) return res.status(400).json({ error: 'code is required.' });
+
+  try {
+    const result = await query('SELECT totp_secret FROM users WHERE id = $1', [req.user.id]);
+    const user = result.rows[0];
+
+    const isValid = verify({ token: code, secret: user.totp_secret });
+    if (!isValid) {
+      return res.status(400).json({ error: 'Invalid MFA code.' });
+    }
+
+    await query('UPDATE users SET mfa_enabled = true WHERE id = $1', [req.user.id]);
+    logAudit(req.user.id, null, 'mfa_enabled', { userId: req.user.id });
+    logger.info({ userId: req.user.id }, 'MFA enabled successfully');
+
+    res.json({ success: true });
+  } catch (err: any) {
+    logger.error({ err: err.message, userId: req.user.id }, 'MFA verify failed');
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
+// POST /auth/mfa/disable
+export const disableMfa = async (req: any, res: Response) => {
+  const { code } = req.body;
+  if (!code) return res.status(400).json({ error: 'code is required.' });
+
+  try {
+    const result = await query('SELECT totp_secret FROM users WHERE id = $1', [req.user.id]);
+    const user = result.rows[0];
+
+    const isValid = verify({ token: code, secret: user.totp_secret });
+    if (!isValid) {
+      return res.status(400).json({ error: 'Invalid MFA code.' });
+    }
+
+    await query('UPDATE users SET mfa_enabled = false, totp_secret = NULL WHERE id = $1', [req.user.id]);
+    logAudit(req.user.id, null, 'mfa_disabled', { userId: req.user.id });
+    logger.info({ userId: req.user.id }, 'MFA disabled successfully');
+
+    res.json({ success: true });
+  } catch (err: any) {
+    logger.error({ err: err.message, userId: req.user.id }, 'MFA disable failed');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };

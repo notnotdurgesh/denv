@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { api } from "../api/client";
 import {
   Users,
@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useOrg } from "../context/OrgContext";
+import { generateRSAKeyPair, deriveKeyFromPassword, encryptSymmetric, generateRandomHex } from "../lib/crypto";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -54,6 +55,7 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { Badge } from "@/components/ui/badge";
+import { Pagination, usePagination } from "../components/Pagination";
 
 // ─── Credential type icon helper ───────────────────────────────────────────
 function credentialIcon(type: string) {
@@ -227,6 +229,8 @@ export default function UsersPage() {
   const [vaultLoading, setVaultLoading] = useState(true);
   const [vaultSearch, setVaultSearch] = useState("");
 
+  const { page, pageSize, setPage, setPageSize, reset } = usePagination({ initialPageSize: 20 });
+
   const [isInviteOpen, setIsInviteOpen] = useState(false);
   const [inviteForm, setInviteForm] = useState({
     email: "",
@@ -239,6 +243,10 @@ export default function UsersPage() {
   const [isControlOpen, setIsControlOpen] = useState(false);
   const [selectedUser, setSelectedControlUser] = useState<any>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
+
+  const [isResetOpen, setIsResetOpen] = useState(false);
+  const [resetTempPassword, setResetTempPassword] = useState("");
+  const [resetting, setResetting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isIssueOpen, setIsIssueOpen] = useState(false);
@@ -253,13 +261,7 @@ export default function UsersPage() {
 
   const isAdminOrOwner = currentOrgRole === 'owner' || currentOrgRole === 'admin' || me?.isAdmin;
 
-  useEffect(() => {
-    if (currentOrg) {
-      loadUsers();
-    }
-  }, [currentOrg]);
-
-  const loadUsers = async () => {
+  const loadUsers = useCallback(async () => {
     if (!currentOrg) return;
     setLoading(true);
     try {
@@ -286,7 +288,18 @@ export default function UsersPage() {
       setLoading(false);
       setVaultLoading(false);
     }
-  };
+  }, [currentOrg]);
+
+  useEffect(() => {
+    if (currentOrg) {
+      loadUsers();
+    }
+  }, [currentOrg, loadUsers]);
+
+  // Reset page on search change
+  useEffect(() => {
+    reset();
+  }, [search]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Deprecated loadVault (integrated into loadUsers)
   const loadVault = async () => {};
@@ -366,6 +379,43 @@ export default function UsersPage() {
     }
   };
 
+  const handleAdminResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedUser || !resetTempPassword) return;
+    setResetting(true);
+    try {
+      // 1. Generate new RSA keypair
+      const { publicKeyPem, privateKeyPem } = await generateRSAKeyPair();
+      
+      // 2. Encrypt private key with the new temp password
+      const saltHex = await generateRandomHex(16);
+      const wrapKey = await deriveKeyFromPassword(resetTempPassword, saltHex);
+      const encryptedKey = await encryptSymmetric(privateKeyPem, wrapKey);
+      
+      const newEncryptedPrivateKey = JSON.stringify({
+        ...encryptedKey,
+        salt: saltHex,
+      });
+
+      // 3. Send to server
+      await api.resetPassword(selectedUser.id, {
+        newPassword: resetTempPassword,
+        newPublicKey: publicKeyPem,
+        newEncryptedPrivateKey
+      });
+
+      toast({ title: "Password Reset Successful", description: "The user must log in with the temporary password and will need new access grants." });
+      setIsResetOpen(false);
+      setIsControlOpen(false);
+      setResetTempPassword("");
+      await loadUsers();
+    } catch (err: any) {
+      toast({ title: "Reset Failed", description: err.message, variant: "destructive" });
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const handleDeleteUser = async (uid: string) => {
     if (!currentOrg || !confirm("Remove this member from the team?")) return;
     try {
@@ -438,6 +488,10 @@ export default function UsersPage() {
       u.name.toLowerCase().includes(search.toLowerCase()) ||
       u.email.toLowerCase().includes(search.toLowerCase()),
   );
+
+  // Client-side pagination on filtered results
+  const paginatedUsers = filteredUsers.slice((page - 1) * pageSize, page * pageSize);
+  const filteredTotal = filteredUsers.length;
 
   const filteredVault = vaultUsers.filter(
     (u) =>
@@ -561,7 +615,7 @@ export default function UsersPage() {
                       </TableCell>
                     </TableRow>
                   ))
-                : filteredUsers.map((u) => (
+                : paginatedUsers.map((u) => (
                     <TableRow key={u.id} className="border-border group hover:bg-muted/10 transition-colors">
                       <TableCell className="pl-5">
                         <div className="flex items-center gap-2.5 py-2">
@@ -636,6 +690,20 @@ export default function UsersPage() {
             </TableBody>
           </Table>
         </div>
+
+        {/* Pagination for users table */}
+        {filteredTotal > pageSize && (
+          <div className="px-5 py-3 border-t border-border bg-muted/5">
+            <Pagination
+              page={page}
+              total={filteredTotal}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              loading={loading}
+            />
+          </div>
+        )}
       </Card>
 
       {/* ── Credentials Vault ───────────────────────────────────── */}
@@ -712,6 +780,49 @@ export default function UsersPage() {
                   <div className="py-6 text-center opacity-30 italic text-[11px]">No active projects.</div>
                 )}
               </div>
+            </div>
+
+            <div className="mt-4 p-4 rounded-xl bg-amber-500/5 border border-amber-500/20">
+              <h4 className="text-xs font-bold text-amber-600 mb-1 flex items-center gap-2"><Key className="size-3.5" /> Force Password Reset</h4>
+              <p className="text-sm text-amber-600/70 mb-3">
+                Invalidates the user's current E2EE keys and sessions. You must provide a temporary password for them.
+              </p>
+              {!isResetOpen ? (
+                <Button
+                  onClick={() => setIsResetOpen(true)}
+                  className="w-full h-8 rounded-lg bg-amber-500 text-white hover:bg-amber-600 font-semibold text-xs"
+                >
+                  Initiate Password Reset
+                </Button>
+              ) : (
+                <form onSubmit={handleAdminResetPassword} className="space-y-3 mt-3">
+                  <Input
+                    type="text"
+                    placeholder="Temporary Password"
+                    value={resetTempPassword}
+                    onChange={(e) => setResetTempPassword(e.target.value)}
+                    required
+                    className="h-8 text-xs rounded-lg"
+                  />
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => { setIsResetOpen(false); setResetTempPassword(""); }}
+                      className="h-8 text-xs font-bold"
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={resetting || !resetTempPassword}
+                      className="flex-1 h-8 rounded-lg bg-amber-500 text-white hover:bg-amber-600 font-semibold text-xs"
+                    >
+                      {resetting ? <Loader2 className="animate-spin size-3" /> : "Confirm Reset"}
+                    </Button>
+                  </div>
+                </form>
+              )}
             </div>
 
             <div className="mt-4 p-4 rounded-xl bg-destructive/5 border border-destructive/20">

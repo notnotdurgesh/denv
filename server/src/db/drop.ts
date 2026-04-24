@@ -3,11 +3,10 @@ import pool from './db';
 const drop = async () => {
   await pool.query(`
     DROP TABLE IF EXISTS 
-      audit_logs, cluster_sync_configs, secrets, 
-      project_members, projects, access_presets,
+      audit_logs, secrets, secret_grants, webhooks,
+      project_members, projects, access_presets, user_assets,
       user_sessions, users,
-      organization_members, organizations, 
-      secret_user_access, rule_template_rules, rule_templates
+      organization_members, organizations
     CASCADE;
   `);
   console.log(' All tables dropped successfully');

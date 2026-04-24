@@ -1,13 +1,62 @@
 import app from "./src/app";
 import { seedDefaultPresets } from "./src/controllers/accessPresetController";
 import { startSessionCleanup } from "./src/utils/sessionManager";
-import { connectRedis } from "./src/utils/redisClient";
+import { connectRedis, redis } from "./src/utils/redisClient";
 import { runMigrations } from "./src/db/migrate";
 import logger from "./src/utils/logger";
+import { initTracing, shutdownTracing } from "./src/utils/tracing";
 
 const PORT = process.env.PORT || 4000;
 
+// BUG-SEC-02 FIX: Refuse to start with a known-default or weak SERVER_SECRET.
+// The docker-compose.yml hardcoded fallback is a well-known value — any deployment
+// that forgets to override it can have all master keys decrypted by anyone who reads
+// the public repo. We reject known defaults and short keys at startup.
+function validateServerSecret() {
+  const KNOWN_INSECURE_DEFAULTS = new Set([
+    'REDACTED_SERVER_SECRET',
+    'REDACTED_JWT_SECRET',
+  ]);
+
+  const secret = process.env.SERVER_SECRET;
+  if (!secret || secret.length < 64) {
+    logger.error('FATAL: SERVER_SECRET must be a 64-character hex string. Set it in your environment.');
+    process.exit(1);
+  }
+  if (KNOWN_INSECURE_DEFAULTS.has(secret)) {
+    logger.error('FATAL: SERVER_SECRET is set to the well-known docker-compose default. This is insecure. Generate a fresh secret: openssl rand -hex 32');
+    process.exit(1);
+  }
+  // Verify it's valid hex
+  if (!/^[0-9a-f]{64}$/i.test(secret)) {
+    logger.error('FATAL: SERVER_SECRET must be a 64-character lowercase hexadecimal string.');
+    process.exit(1);
+  }
+
+  // MIN-NEW-03 FIX: Also validate SYNKRYPT_SERVER_KEY used by serverCrypto.ts.
+  const serverKey = process.env.SYNKRYPT_SERVER_KEY;
+  if (!serverKey || serverKey.length < 64) {
+    logger.error('FATAL: SYNKRYPT_SERVER_KEY must be a 64-character hex string. Set it in your environment.');
+    process.exit(1);
+  }
+  if (!/^[0-9a-f]{64}$/i.test(serverKey)) {
+    logger.error('FATAL: SYNKRYPT_SERVER_KEY must be a 64-character lowercase hexadecimal string.');
+    process.exit(1);
+  }
+  if (serverKey === secret) {
+    logger.error('FATAL: SYNKRYPT_SERVER_KEY and SERVER_SECRET must be different values. Using the same key for both purposes reduces security.');
+    process.exit(1);
+  }
+}
+
+
 export async function bootstrap() {
+  // Must validate secrets BEFORE accepting any traffic
+  validateServerSecret();
+
+  // Initialize distributed tracing
+  initTracing();
+
   try {
     await runMigrations();
     logger.info("Database migrations completed");
@@ -31,9 +80,49 @@ export async function bootstrap() {
 
   startSessionCleanup();
 
-  app.listen(PORT, () => {
+  // Start HTTP server
+  const server = app.listen(PORT, () => {
     logger.info({ port: PORT }, "DenV Server started");
   });
+
+  // Graceful shutdown handling
+  const shutdown = async (signal: string) => {
+    logger.info({ signal }, 'Shutting down gracefully...');
+    
+    // Stop accepting new connections
+    server.close(async () => {
+      logger.info('HTTP server closed');
+      
+      try {
+        // Shutdown tracing
+        await shutdownTracing();
+        
+        // Close Redis connection
+        if (redis.isOpen) {
+          await redis.quit();
+        }
+        
+        // Close database pool
+        // Note: pool.end() would be called here if we had access to it
+        
+        logger.info('All connections closed');
+        process.exit(0);
+      } catch (err: any) {
+        logger.error({ err: err.message }, 'Error during shutdown');
+        process.exit(1);
+      }
+    });
+
+    // Force exit after 10 seconds if graceful shutdown fails
+    setTimeout(() => {
+      logger.error('Forced shutdown after timeout');
+      process.exit(1);
+    }, 10000);
+  };
+
+  // Register signal handlers
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 if (import.meta.main && process.env.BUN_SKIP_STARTUP !== '1') {

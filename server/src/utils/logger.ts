@@ -24,6 +24,25 @@ const transport = pino.transport({
   ],
 });
 
-const logger = pino(transport);
+// Create logger with request ID binding support
+const logger = pino(
+  {
+    level: process.env.LOG_LEVEL || 'info',
+    // Add request ID to all logs when available
+    serializers: {
+      req: (req: any) => ({
+        id: req.id,
+        method: req.method,
+        url: req.url,
+      }),
+    },
+  },
+  transport
+);
+
+// Helper to create a child logger with request ID
+export function createRequestLogger(requestId: string) {
+  return logger.child({ requestId });
+}
 
 export default logger;

@@ -4,14 +4,12 @@ import { getIdentity, getUsablePrivateKey, linkProject, requireProjectConfig } f
 import { decryptSymmetric, encryptAsymmetric, decryptAsymmetric, encryptSymmetric } from "../utils/crypto";
 import { ALLOWED_ENVIRONMENTS } from "../utils/environment";
 
+// ─── Types ────────────────────────────────────────────────────────────────────
+// These match the exact shapes returned by the Synkrypt server.
+
 type UserResponse = {
   id: string;
   publicKey: string;
-};
-
-type SecretsResponse = {
-  secrets: Record<string, EncryptedSecretValue>;
-  encryptedProjectKey: string;
 };
 
 type EncryptedSecretValue = {
@@ -36,26 +34,38 @@ type SecretPermissions = Record<string, Array<{
 
 type SecretsWithPermissionsResponse = {
   secrets: Record<string, SecretEntry>;
-  encryptedProjectKey: string;
   secretPermissions: SecretPermissions;
 };
 
+// Shape returned by GET /projects/:id and GET /projects/:id/members
 type ProjectMember = {
-  userId: string;
+  id: string;           // user UUID — matches u.id in the SQL join
+  userId?: string;      // present in some contexts
   role: string;
-  ruleTemplateId: string | null;
+  ruleTemplateId?: string | null;
   publicKey: string;
+  encryptedProjectKey: string | null;
+  environments?: string[];
 };
 
 type ProjectMembersResponse = {
-  organizationId: string;
+  project: { id: string; name: string };
   members: ProjectMember[];
 };
 
+// ─── Commands ─────────────────────────────────────────────────────────────────
+
 export async function createProjectCommand(projectId: string, options: { org: string }) {
   const identity = getIdentity();
+  if (!identity?.publicKey) {
+    console.error(" Private key not found. Please run 'synkrypt login' first, or set SYNKRYPT_PRIVATE_KEY.");
+    process.exit(1);
+  }
   const projectKey = crypto.randomBytes(32).toString("hex");
-  const encryptedProjectKey = encryptAsymmetric(identity.publicKey, projectKey);
+
+  // encryptAsymmetric(plaintext, publicKeyPem) — projectKey is the plaintext to encrypt.
+  // identity.publicKey is the RSA public key (PEM).
+  const encryptedProjectKey = encryptAsymmetric(projectKey, identity.publicKey);
 
   if (!options.org) {
     console.error(" Missing organization. Use --org <organizationId>");
@@ -63,24 +73,28 @@ export async function createProjectCommand(projectId: string, options: { org: st
   }
 
   try {
-    await apiFetch("/projects", {
-      method: "POST",
-      body: JSON.stringify({
-        id: projectId,
-        name: projectId,
-        organizationId: options.org,
-        encryptedProjectKey,
-      }),
-    });
+    // POST to /orgs/:orgId/projects — server reads orgId from req.params, not body
+    const response = await apiFetch<{ project: { id: string; name: string; project_key: string } }>(
+      `/orgs/${options.org}/projects`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          name: projectId,
+          encryptedProjectKey,
+        }),
+      }
+    );
+
+    const createdProject = response.project;
 
     linkProject({
-      projectId,
-      projectKey,
+      projectId: createdProject.id,
+      projectKey: createdProject.project_key || projectKey,
       organizationId: options.org,
-      name: projectId,
+      name: createdProject.name || projectId,
     });
 
-    console.log(` Project '${projectId}' created and linked.`);
+    console.log(` Project '${projectId}' created (id: ${createdProject.id}) and linked.`);
   } catch (err: any) {
     console.error(` Failed to create project: ${err.message}`);
   }
@@ -96,35 +110,48 @@ export function linkProjectCommand(projectId: string, options: { org?: string })
   console.log(` Linked to project '${projectId}'`);
 }
 
-export async function addMemberCommand(targetUserId: string, options: { role?: string; template?: string }) {
+export async function addMemberCommand(targetUserId: string, options: { role?: string; template?: string; environments?: string }) {
   const config = requireProjectConfig();
   const projectId = config.projectId;
-  const identity = getIdentity();
   const privateKey = getUsablePrivateKey();
 
+  // Parse environments: default to all three if not specified
+  const environments = options.environments
+    ? options.environments.split(',').map(e => e.trim()).filter(Boolean)
+    : ['dev', 'staging', 'prod'];
+
   try {
-    // 1. Get target's public key
+    // 1. Get target user's public key
     const targetUser = await apiFetch<UserResponse>(`/users/${targetUserId}`);
 
-    // 2. Get our encrypted project key to decrypt it
-    const data = await apiFetch<SecretsResponse>(`/secrets?projectId=${projectId}`);
-    const projectKey = decryptAsymmetric(privateKey, data.encryptedProjectKey);
+    // 2. Identify current user and get their encrypted project key
+    const meData = await apiFetch<{ user: { id: string } }>("/auth/me");
+    const myUserId = meData.user?.id;
+    if (!myUserId) throw new Error("Could not determine current user identity.");
 
-    // 3. Encrypt project key for target
-    const encryptedProjectKeyForTarget = encryptAsymmetric(targetUser.publicKey, projectKey);
+    const projectData = await apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`);
+    const myMember = projectData.members.find((m) => m.id === myUserId);
+    if (!myMember?.encryptedProjectKey) {
+      throw new Error("Your encrypted project key was not found. Are you a project member?");
+    }
 
-    // 4. Add member
+    // 3. Decrypt our project key, then re-encrypt it for the new member
+    const projectKey = decryptAsymmetric(privateKey, myMember.encryptedProjectKey);
+    // encryptAsymmetric(plaintext, publicKeyPem)
+    const encryptedProjectKeyForTarget = encryptAsymmetric(projectKey, targetUser.publicKey);
+
+    // 4. Add the new member — server expects { userId, environments[], presetName, encryptedProjectKey }
     await apiFetch(`/projects/${projectId}/members`, {
       method: "POST",
       body: JSON.stringify({
         userId: targetUserId,
-        role: options.role || "project_developer",
-        ruleTemplateId: options.template || null,
+        environments,
+        presetName: options.role || null,
         encryptedProjectKey: encryptedProjectKeyForTarget,
       }),
     });
 
-    console.log(` Added ${targetUserId} to project ${projectId}`);
+    console.log(` Added ${targetUserId} to project ${projectId} with environments: ${environments.join(', ')}`);
   } catch (err: any) {
     console.error(` Failed to add member: ${err.message}`);
   }
@@ -148,86 +175,115 @@ export async function rotateProjectAndRevokeMember(
   targetUserId: string,
   privateKey: string
 ) {
+  // 1. Fetch current membership list
   const memberData = await apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`);
-  const targetExists = memberData.members.some((member) => member.userId === targetUserId);
+  const targetExists = memberData.members.some((m) => m.id === targetUserId || m.userId === targetUserId);
   if (!targetExists) {
     throw new Error(`User ${targetUserId} is not a member of project ${projectId}`);
   }
 
-  const remainingMembers = memberData.members.filter((member) => member.userId !== targetUserId);
+  const remainingMembers = memberData.members.filter((m) => m.id !== targetUserId && m.userId !== targetUserId);
   if (remainingMembers.length === 0) {
     throw new Error("Cannot revoke the last remaining project member");
   }
 
-  const seedSecrets = await apiFetch<SecretsResponse>(`/secrets?projectId=${projectId}&environment=dev`);
-  const oldProjectKey = decryptAsymmetric(privateKey, seedSecrets.encryptedProjectKey);
+  // 2. Identify ourselves and get our encrypted project key
+  const meData = await apiFetch<{ user: { id: string } }>("/auth/me");
+  const myUserId = meData.user?.id;
+  if (!myUserId) throw new Error("Could not determine current user identity.");
+
+  const myMember = memberData.members.find((m) => m.id === myUserId);
+  if (!myMember?.encryptedProjectKey) {
+    throw new Error("Cannot rotate: your encrypted project key was not found.");
+  }
+
+  // 3. Decrypt the old project key and generate a new one
+  const oldProjectKey = decryptAsymmetric(privateKey, myMember.encryptedProjectKey);
   const newProjectKey = crypto.randomBytes(32).toString("hex");
 
+  // 4. For each environment, re-encrypt all secrets under the new key
   for (const environment of ALLOWED_ENVIRONMENTS) {
     const data = await apiFetch<SecretsWithPermissionsResponse>(
-      `/secrets?projectId=${projectId}&environment=${environment}&includePermissions=true`
+      `/projects/${projectId}/secrets?env=${environment}&includePermissions=true`
     );
 
     for (const [key, secret] of Object.entries(data.secrets)) {
       if (secret.hasSecretGrants) {
+        // Per-secret AES key path — rotate that key and re-grant remaining members
         const currentSecretKey = secret.encryptedSecretKey
           ? decryptAsymmetric(privateKey, secret.encryptedSecretKey)
           : null;
         if (!currentSecretKey) {
-          throw new Error(`Cannot rotate secret ${key} without access to its secret key`);
+          throw new Error(`Cannot rotate secret '${key}': no access to its secret key`);
         }
 
         const plaintext = decryptSymmetric(secret.encryptedValue, currentSecretKey);
         const newSecretKey = crypto.randomBytes(32).toString("hex");
         const reEncryptedValue = encryptSymmetric(plaintext, newSecretKey);
-        const existingPermissions = data.secretPermissions[key] || [];
-        const nextPermissions = existingPermissions
+
+        const nextPermissions = (data.secretPermissions[key] || [])
           .filter((grant) => grant.userId !== targetUserId)
           .map((grant) => ({
             userId: grant.userId,
             canRead: grant.canRead,
             canWrite: grant.canWrite,
-            encryptedSecretKey: encryptAsymmetric(grant.publicKey, newSecretKey),
+            // encryptAsymmetric(plaintext, publicKeyPem)
+            encryptedSecretKey: encryptAsymmetric(newSecretKey, grant.publicKey),
           }));
 
-        await apiFetch("/secrets", {
+        await apiFetch(`/projects/${projectId}/secrets`, {
           method: "POST",
           body: JSON.stringify({
-            projectId,
+            environment,
             key,
             encryptedValue: reEncryptedValue,
-            environment,
             secretKeyGrants: nextPermissions,
           }),
         });
       } else {
+        // Project-master-key path — re-encrypt under the new project key
         const plaintext = decryptSymmetric(secret.encryptedValue, oldProjectKey);
         const reEncryptedValue = encryptSymmetric(plaintext, newProjectKey);
 
-        await apiFetch("/secrets", {
+        await apiFetch(`/projects/${projectId}/secrets`, {
           method: "POST",
-          body: JSON.stringify({ projectId, key, encryptedValue: reEncryptedValue, environment }),
+          body: JSON.stringify({ environment, key, encryptedValue: reEncryptedValue }),
         });
       }
     }
   }
 
+  // 5. Re-issue the new project key to all remaining members
   for (const member of remainingMembers) {
-    const encryptedProjectKey = encryptAsymmetric(member.publicKey, newProjectKey);
+    // encryptAsymmetric(plaintext, publicKeyPem)
+    const encryptedProjectKey = encryptAsymmetric(newProjectKey, member.publicKey);
     await apiFetch(`/projects/${projectId}/members`, {
       method: "POST",
       body: JSON.stringify({
-        userId: member.userId,
-        role: member.role,
-        ruleTemplateId: member.ruleTemplateId,
+        userId: member.id ?? member.userId,
+        // Server expects environments[] and presetName — not role/ruleTemplateId
+        environments: member.environments ?? ['dev', 'staging', 'prod'],
+        presetName: null,
         encryptedProjectKey,
       }),
     });
   }
 
+  // 6. Remove the revoked member
   await apiFetch(`/projects/${projectId}/members/${targetUserId}`, {
     method: "DELETE",
   });
+
+  // 7. Clear the local offline cache for all environments so stale secrets
+  //    (encrypted under the old key) are not served after rotation.
+  try {
+    const { clearSecretCache } = await import('../utils/secretCache');
+    for (const environment of ALLOWED_ENVIRONMENTS) {
+      clearSecretCache(projectId, environment);
+    }
+  } catch {
+    // Non-fatal: cache will expire naturally via TTL
+  }
 }
 
 export async function linkGithubRepoCommand(options: { repo: string }) {

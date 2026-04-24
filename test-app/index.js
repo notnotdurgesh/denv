@@ -14,7 +14,7 @@ console.log(chalk.gray("──────────────────�
 
 // 1. Secret Injection Verification
 const DB_URL = process.env.DATABASE_URL;
-const JWT_SECRET = process.env.JWT_SECRET || "fallback-secret-if-missing";
+const SERVER_SECRET = process.env.SERVER_SECRET || "fallback-secret-if-missing";
 
 if (!DB_URL) {
   console.log(chalk.red.bold("✗ CRITICAL: DATABASE_URL is missing!"));
@@ -100,12 +100,12 @@ app.get("/health", async (req, res) => {
 // JWT Signing (Exercising DenV Secret)
 app.post("/login", (req, res) => {
   const user = { id: 1, name: "DenV Admin", role: "security_officer" };
-  const token = jwt.sign(user, JWT_SECRET, { expiresIn: "1h" });
+  const token = jwt.sign(user, SERVER_SECRET, { expiresIn: "1h" });
 
   res.json({
     token,
     signed_with:
-      JWT_SECRET === "fallback-secret-if-missing"
+      SERVER_SECRET === "fallback-secret-if-missing"
         ? "UNSAFE FALLBACK"
         : "SECURE SYNKRYPT KEY",
   });
@@ -168,7 +168,7 @@ app.listen(port, () => {
   console.log(chalk.yellow("\n[ RUNTIME STATUS ]"));
   console.log(`${chalk.white("Server Port:")} ${chalk.green(port)}`);
   console.log(
-    `${chalk.white("JWT Security:")} ${JWT_SECRET !== "fallback-secret-if-missing" ? chalk.green("ENCRYPTED") : chalk.red("VULNERABLE")}`,
+    `${chalk.white("Server Security:")} ${SERVER_SECRET !== "fallback-secret-if-missing" ? chalk.green("ENCRYPTED") : chalk.red("VULNERABLE")}`,
   );
   console.log(
     `${chalk.white("DB Capability:")} ${DB_URL ? chalk.green("READY") : chalk.red("DISABLED")}`,
