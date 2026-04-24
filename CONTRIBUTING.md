@@ -14,8 +14,8 @@ DenV is organized as a monorepo using [Bun workspaces](https://bun.sh/docs/insta
 
 1. **Clone the repository**:
    ```bash
-   git clone https://github.com/abhilaksh/synkrypt.git
-   cd synkrypt
+   git clone https://github.com/durgeshwant/denv.git
+   cd denv
    ```
 
 2. **Install dependencies**:

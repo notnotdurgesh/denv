@@ -1,5 +1,5 @@
 {
-  "name": "@synkrypt/server",
+  "name": "@denv/server",
   "module": "index.ts",
   "type": "module",
   "private": true,
@@ -8,6 +8,7 @@
     "@types/bun": "latest",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^22.0.0",
     "@types/pg": "^8.20.0",
     "@types/qrcode": "^1.5.6",
     "@types/supertest": "^7.2.0",

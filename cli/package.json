@@ -1,21 +1,21 @@
 {
-  "name": "@synkrypt/cli",
+  "name": "@denv/cli",
   "version": "2.0.0",
   "description": "DenV CLI — Developer tools for secure secret management",
   "bin": {
-    "synkrypt": "./index.ts"
+    "denv": "./index.ts"
   },
   "author": "DenV Team",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/abhilaksh-arora/synkrypt.git",
+    "url": "git+https://github.com/durgeshwant/denv.git",
     "directory": "cli"
   },
   "bugs": {
-    "url": "https://github.com/abhilaksh-arora/synkrypt/issues"
+    "url": "https://github.com/durgeshwant/denv/issues"
   },
-  "homepage": "https://synkrypt.abhilaksharora.com/docs#cli-usage",
+  "homepage": "https://denv.durgeshwant.com/docs#cli-usage",
   "publishConfig": {
     "access": "public"
   },
@@ -30,20 +30,21 @@
   "type": "module",
   "private": false,
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "@types/node": "^22.0.0"
   },
   "peerDependencies": {
     "typescript": "^5"
   },
   "scripts": {
     "dev": "bun run index.ts",
-    "compile:linux-x64": "bun build ./index.ts --compile --minify --target=bun-linux-x64 --outfile ./bin/synkrypt-linux-x64",
-    "compile:linux-arm64": "bun build ./index.ts --compile --minify --target=bun-linux-arm64 --outfile ./bin/synkrypt-linux-arm64",
-    "compile:darwin-x64": "bun build ./index.ts --compile --minify --target=bun-darwin-x64 --outfile ./bin/synkrypt-macos-x64",
-    "compile:darwin-arm64": "bun build ./index.ts --compile --minify --target=bun-darwin-arm64 --outfile ./bin/synkrypt-macos-arm64",
-    "compile:windows-x64": "bun build ./index.ts --compile --minify --target=bun-windows-x64-baseline --outfile ./bin/synkrypt-windows-x64.exe",
-    "compile:linux-x64:baseline": "bun build ./index.ts --compile --minify --target=bun-linux-x64-baseline --outfile ./bin/synkrypt-linux-x64",
-    "compile:linux-arm64:baseline": "bun build ./index.ts --compile --minify --target=bun-linux-arm64-baseline --outfile ./bin/synkrypt-linux-arm64",
+    "compile:linux-x64": "bun build ./index.ts --compile --minify --target=bun-linux-x64 --outfile ./bin/denv-linux-x64",
+    "compile:linux-arm64": "bun build ./index.ts --compile --minify --target=bun-linux-arm64 --outfile ./bin/denv-linux-arm64",
+    "compile:darwin-x64": "bun build ./index.ts --compile --minify --target=bun-darwin-x64 --outfile ./bin/denv-macos-x64",
+    "compile:darwin-arm64": "bun build ./index.ts --compile --minify --target=bun-darwin-arm64 --outfile ./bin/denv-macos-arm64",
+    "compile:windows-x64": "bun build ./index.ts --compile --minify --target=bun-windows-x64-baseline --outfile ./bin/denv-windows-x64.exe",
+    "compile:linux-x64:baseline": "bun build ./index.ts --compile --minify --target=bun-linux-x64-baseline --outfile ./bin/denv-linux-x64",
+    "compile:linux-arm64:baseline": "bun build ./index.ts --compile --minify --target=bun-linux-arm64-baseline --outfile ./bin/denv-linux-arm64",
     "compile:all": "bun run compile:linux-x64 && bun run compile:linux-arm64 && bun run compile:darwin-x64 && bun run compile:darwin-arm64 && bun run compile:windows-x64",
     "compile:all:baseline": "bun run compile:linux-x64:baseline && bun run compile:linux-arm64:baseline && bun run compile:darwin-x64 && bun run compile:darwin-arm64 && bun run compile:windows-x64",
     "release:assets": "bun run ./scripts/release-assets.ts",

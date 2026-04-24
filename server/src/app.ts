@@ -75,7 +75,7 @@ app.use((req, res, next) => {
   // we verify that the Origin/Referer matches the allowed domain.
   // Bearer auth (CLI) is inherently immune to CSRF and bypasses this check.
   const isStateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
-  const hasCookie = req.headers.cookie?.includes('synkrypt_session');
+  const hasCookie = req.headers.cookie?.includes('denv_session');
   const hasAuthHeader = !!req.headers.authorization;
 
   if (isStateChanging && hasCookie && !hasAuthHeader) {

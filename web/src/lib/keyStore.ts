@@ -3,7 +3,7 @@ export const keyStore = {
   async init() {
     if (this.db) return;
     return new Promise<void>((resolve, reject) => {
-      const request = indexedDB.open("SynkryptKeyStore", 1);
+      const request = indexedDB.open("DenVKeyStore", 1);
       request.onupgradeneeded = () => {
         request.result.createObjectStore("keys");
       };

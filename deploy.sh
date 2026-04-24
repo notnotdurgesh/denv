@@ -18,8 +18,8 @@ bun run build
 # 4. Restart server via PM2
 echo "Restarting server..."
 # Check if the process is already running in PM2
-if pm2 list | grep -q "synkrypt-server"; then
-    pm2 restart synkrypt-server
+if pm2 list | grep -q "denv-server"; then
+    pm2 restart denv-server
 else
     pm2 start ecosystem.config.js
 fi

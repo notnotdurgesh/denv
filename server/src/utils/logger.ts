@@ -16,7 +16,7 @@ const transport = pino.transport({
       target: 'pino-roll',
       level: process.env.LOG_LEVEL || 'info',
       options: {
-        file: path.join(process.cwd(), '../logs/synkrypt.log'),
+        file: path.join(process.cwd(), '../logs/denv.log'),
         frequency: 'daily',
         mkdir: true,
       },

@@ -272,11 +272,11 @@ export default function DashboardPage() {
               },
               {
                 t: "2. Auth CLI",
-                d: "Run 'synkrypt login' to link your environment.",
+                d: "Run 'denv login' to link your environment.",
               },
               {
                 t: "3. Inject Secrets",
-                d: "Use 'synkrypt run' to securely inject variables.",
+                d: "Use 'denv run' to securely inject variables.",
               },
               {
                 t: "4. Deploy",

@@ -2,10 +2,10 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 
-export const GLOBAL_CONFIG_DIR = path.join(os.homedir(), ".synkrypt");
+export const GLOBAL_CONFIG_DIR = path.join(os.homedir(), ".denv");
 const SESSION_FILE = path.join(GLOBAL_CONFIG_DIR, "session.json");
 const IDENTITY_FILE = path.join(GLOBAL_CONFIG_DIR, "identity.json");
-const LOCAL_CONFIG_DIR = ".synkrypt";
+const LOCAL_CONFIG_DIR = ".denv";
 const PROJECT_CONFIG = path.join(LOCAL_CONFIG_DIR, "config.json");
 
 export type LinkedProject = {
@@ -62,11 +62,11 @@ export function saveSession(token: string) {
 }
 
 export function getSession(): string {
-  const envToken = process.env.SYNKRYPT_SESSION_TOKEN;
+  const envToken = process.env.DENV_SESSION_TOKEN;
   if (envToken) return envToken;
 
   if (!fs.existsSync(SESSION_FILE)) {
-    throw new Error("Not logged in. Run 'synkrypt login' first.");
+    throw new Error("Not logged in. Run 'denv login' first.");
   }
 
   setSecureMode(SESSION_FILE);
@@ -74,7 +74,7 @@ export function getSession(): string {
 }
 
 export function getIdentity() {
-  const envKey = process.env.SYNKRYPT_PRIVATE_KEY;
+  const envKey = process.env.DENV_PRIVATE_KEY;
   if (envKey) {
     return { privateKey: envKey };
   }
@@ -82,6 +82,11 @@ export function getIdentity() {
   if (!fs.existsSync(IDENTITY_FILE)) return null;
   setSecureMode(IDENTITY_FILE);
   return JSON.parse(fs.readFileSync(IDENTITY_FILE, "utf8"));
+}
+
+export function saveIdentity(identity: { privateKey: string; publicKey?: string }) {
+  ensureDirs();
+  writeSecureFile(IDENTITY_FILE, JSON.stringify(identity, null, 2));
 }
 
 export function getUsablePrivateKey() {
@@ -132,7 +137,7 @@ export function setProjectOfflineEnabled(projectId: string, offlineEnabled: bool
   const config = getProjectConfig();
   if (!config?.projects?.[projectId]) {
     throw new Error(
-      `Project '${projectId}' is not linked. Use 'synkrypt context list' or 'synkrypt use <projectKey>' first.`,
+      `Project '${projectId}' is not linked. Use 'DENV context list' or 'DENV use <projectKey>' first.`,
     );
   }
 
@@ -150,7 +155,7 @@ export function setCurrentProject(projectId: string) {
   const config = getProjectConfig();
   if (!config?.projects?.[projectId]) {
     throw new Error(
-      `Project '${projectId}' is not linked. Use 'synkrypt use <projectKey>' to add it first or 'synkrypt context list' to view linked projects.`,
+      `Project '${projectId}' is not linked. Use 'DENV use <projectKey>' to add it first or 'DENV context list' to view linked projects.`,
     );
   }
   setProjectConfig({ currentProjectId: projectId });
@@ -176,14 +181,14 @@ export function requireProjectConfig() {
   const config = getProjectConfig();
   if (!config?.currentProjectId) {
     throw new Error(
-      "Project not configured. Run 'synkrypt use <projectKey>' to link a project or 'synkrypt context use <projectId>' to select a linked project.",
+      "Project not configured. Run 'DENV use <projectKey>' to link a project or 'DENV context use <projectId>' to select a linked project.",
     );
   }
 
   const project = config.projects?.[config.currentProjectId];
   if (!project) {
     throw new Error(
-      "The selected project is missing from workspace config. Run 'synkrypt context list' to inspect linked projects.",
+      "The selected project is missing from workspace config. Run 'DENV context list' to inspect linked projects.",
     );
   }
   return project;

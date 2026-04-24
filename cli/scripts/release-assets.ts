@@ -40,13 +40,13 @@ function run(cmd: string, args: string[], cwd: string) {
 function inferAssets(binDir: string): Asset[] {
   const entries = fs.readdirSync(binDir, { withFileTypes: true });
   const files = entries
-    .filter((e) => e.isFile() && e.name.startsWith("synkrypt-"))
+    .filter((e) => e.isFile() && e.name.startsWith("denv-"))
     .map((e) => e.name)
     .sort();
 
   return files.map((name) => {
-    // Expected format: synkrypt-<os>-<arch>
-    let platformTag = name.replace(/^synkrypt-/, "");
+    // Expected format: denv-<os>-<arch>
+    let platformTag = name.replace(/^denv-/, "");
     const isWindows = name.endsWith(".exe") || platformTag.startsWith("windows-");
     
     // For Windows, strip the .exe extension from the tag for cleaner archive names
@@ -58,8 +58,8 @@ function inferAssets(binDir: string): Asset[] {
       srcPath: path.join(binDir, name),
       platformTag,
       archiveName: isWindows
-        ? `synkrypt-${platformTag}.zip`
-        : `synkrypt-${platformTag}.tar.xz`,
+        ? `denv-${platformTag}.zip`
+        : `denv-${platformTag}.tar.xz`,
       archiveType: isWindows ? "zip" : "tar.xz",
     };
   });
@@ -70,8 +70,8 @@ function makeArchive(asset: Asset, outDir: string, tmpRoot: string) {
   rmrf(tmpDir);
   ensureDir(tmpDir);
 
-  // Put the binary in the archive as `synkrypt` or `synkrypt.exe` so install instructions are consistent.
-  const stagedName = asset.archiveType === "zip" ? "synkrypt.exe" : "synkrypt";
+  // Put the binary in the archive as `denv` or `denv.exe` so install instructions are consistent.
+  const stagedName = asset.archiveType === "zip" ? "denv.exe" : "denv";
   const stagedBin = path.join(tmpDir, stagedName);
   fs.copyFileSync(asset.srcPath, stagedBin);
   fs.chmodSync(stagedBin, 0o755);
@@ -83,9 +83,9 @@ function makeArchive(asset: Asset, outDir: string, tmpRoot: string) {
     // zip -j <out> <file>
     run("zip", ["-j", outPath, stagedBin], process.cwd());
   } else {
-    // tar -cJf <out> -C <tmpDir> synkrypt
+    // tar -cJf <out> -C <tmpDir> denv
     // We set XZ_OPT="-9" for maximum compression ratio.
-    const child = Bun.spawnSync(["tar", "-cJf", outPath, "-C", tmpDir, "synkrypt"], {
+    const child = Bun.spawnSync(["tar", "-cJf", outPath, "-C", tmpDir, "denv"], {
       cwd: process.cwd(),
       env: { ...process.env, XZ_OPT: "-9" },
       stdout: "inherit",
@@ -116,7 +116,7 @@ function main() {
   // Avoid uploading stale assets (publish.ts uploads everything in cli/release).
   for (const entry of fs.readdirSync(outDir, { withFileTypes: true })) {
     if (!entry.isFile()) continue;
-    if (entry.name === "SHA256SUMS.txt" || entry.name.startsWith("synkrypt-")) {
+    if (entry.name === "SHA256SUMS.txt" || entry.name.startsWith("denv-")) {
       fs.unlinkSync(path.join(outDir, entry.name));
     }
   }
@@ -124,7 +124,7 @@ function main() {
   const assets = inferAssets(binDir);
   if (assets.length === 0) {
     console.error(
-      `No binaries found in ${binDir}. Expected files like synkrypt-linux-x64.`,
+      `No binaries found in ${binDir}. Expected files like denv-linux-x64.`,
     );
     process.exit(1);
   }

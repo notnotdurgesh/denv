@@ -11,7 +11,7 @@ async function withStubbedQuery<T>(handler: QueryHandler, run: () => Promise<T>)
   pool.query = (async (sql: string, params?: any[]) => {
     // 1. Intercept Session Validation (requireAuth middleware)
     if (sql.includes("FROM user_sessions s")) {
-      return { rows: [{ user_id: 'mock-user-id', email: 'test@synkrypt.com', name: 'Mock User', role: 'developer' }] };
+      return { rows: [{ user_id: 'mock-user-id', email: 'test@denv.com', name: 'Mock User', role: 'developer' }] };
     }
     // 2. Delegate to specific test handler
     return handler(sql, params);

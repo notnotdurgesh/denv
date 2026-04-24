@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import logger from '../utils/logger';
 import { getSession } from '../utils/sessionManager';
 
-const SESSION_COOKIE = 'synkrypt_session';
+const SESSION_COOKIE = 'denv_session';
 
 // Extract session token from cookie or Authorization header (for CLI)
 function extractToken(req: Request): string | null {

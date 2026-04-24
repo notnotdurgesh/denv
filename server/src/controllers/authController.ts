@@ -9,7 +9,7 @@ import logger from '../utils/logger';
 import { createSession, deleteSession } from '../utils/sessionManager';
 import { redis, connectRedis } from '../utils/redisClient';
 
-const SESSION_COOKIE = 'synkrypt_session';
+const SESSION_COOKIE = 'denv_session';
 
 // SEC-01 FIX: Validate SERVER_SECRET at module load time. If unset, jwt.sign()
 // would use the literal string "undefined" as the HMAC key, allowing token forgery.
@@ -168,7 +168,7 @@ export const verifyMfaLogin = async (req: Request, res: Response) => {
 
     // SEC-02 FIX: Track MFA attempts per user with Redis. Lock after 5 failed attempts
     // within 5 minutes. This prevents brute-forcing the 6-digit TOTP code.
-    const mfaAttemptsKey = `synkrypt:mfa_attempts:${userId}`;
+    const mfaAttemptsKey = `denv:mfa_attempts:${userId}`;
     try {
       await connectRedis();
       if (redis.isOpen) {
@@ -292,7 +292,7 @@ export const setupMfa = async (req: any, res: Response) => {
     const result = await query('SELECT email FROM users WHERE id = $1', [req.user.id]);
     const user = result.rows[0];
     const secret = generateSecret();
-    const otpauthUrl = generateURI({ issuer: 'Synkrypt', label: user.email, secret });
+    const otpauthUrl = generateURI({ issuer: 'DenV', label: user.email, secret });
     
     // Store secret temporarily (mfa_enabled remains false until verified)
     await query('UPDATE users SET totp_secret = $1 WHERE id = $2', [secret, req.user.id]);

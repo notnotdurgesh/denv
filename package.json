@@ -1,5 +1,5 @@
 {
-  "name": "synkrypt-monorepo",
+  "name": "denv-monorepo",
   "private": true,
   "packageManager": "bun@1.3.11",
   "workspaces": [
@@ -8,10 +8,10 @@
     "web"
   ],
   "scripts": {
-    "dev": "turbo dev --filter=!@synkrypt/cli",
+    "dev": "turbo dev --filter=!@denv/cli",
     "build": "turbo build",
     "install-all": "bun install",
-    "cli": "bun run --filter \"@synkrypt/cli\" dev"
+    "cli": "bun run --filter \"@denv/cli\" dev"
   },
   "devDependencies": {
     "@types/bun": "latest",

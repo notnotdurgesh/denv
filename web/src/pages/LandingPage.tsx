@@ -32,7 +32,7 @@ export default function LandingPage() {
               <LockKeyhole className="h-5 w-5" />
             </div>
             <span className="text-lg sm:text-xl font-bold tracking-tighter text-black">
-              Synk<span className="text-primary">rypt</span>
+              DenV
             </span>
           </div>
 
@@ -67,7 +67,7 @@ export default function LandingPage() {
               <div className="h-4 w-px bg-black/20 mx-1" />
 
               <a
-                href="https://github.com/abhilaksh-arora/synkrypt"
+                href="https://github.com/durgeshwant/denv"
                 target="_blank"
                 rel="noreferrer"
                 className="text-black hover:opacity-70 transition-all"
@@ -122,7 +122,7 @@ export default function LandingPage() {
             <Button
               onClick={() =>
                 window.open(
-                  "https://github.com/abhilaksh-arora/synkrypt",
+                  "https://github.com/durgeshwant/denv",
                   "_blank",
                 )
               }
@@ -194,12 +194,12 @@ export default function LandingPage() {
                 Project Maintainer
               </span>
               <a
-                href="https://abhilaksharora.com"
+                href="https://durgeshwant.com"
                 target="_blank"
                 rel="noreferrer"
                 className="text-foreground hover:text-primary transition-colors"
               >
-                Developed & Managed by Abhilaksh Arora
+                Developed & Managed by Durgeshwant
               </a>
             </div>
             <div className="flex flex-col items-center md:items-end gap-2 text-center md:text-right">
@@ -207,7 +207,7 @@ export default function LandingPage() {
                 Community & Support
               </span>
               <a
-                href="mailto:abhilaksharora@gmail.com?subject=DenV%20Feature%20Request"
+                href="mailto:durgeshwant@gmail.com?subject=DenV%20Feature%20Request"
                 className="text-foreground hover:text-primary transition-colors"
               >
                 Feature Requests & Feedback Email
@@ -221,14 +221,14 @@ export default function LandingPage() {
             </span>
             <div className="flex gap-6 mt-4 sm:mt-0">
               <a
-                href="https://abhilaksharora.com"
+                href="https://durgeshwant.com"
                 title="Website"
                 className="hover:text-primary transition-colors"
               >
                 <Globe className="size-6" />
               </a>
               <a
-                href="https://abhilaksharora.com/github"
+                href="https://durgeshwant.com/github"
                 target="_blank"
                 rel="noreferrer"
                 title="GitHub"
@@ -239,7 +239,7 @@ export default function LandingPage() {
                 </svg>
               </a>
               <a
-                href="https://abhilaksharora.com/linkedin"
+                href="https://durgeshwant.com/linkedin"
                 target="_blank"
                 rel="noreferrer"
                 title="LinkedIn"
@@ -250,7 +250,7 @@ export default function LandingPage() {
                 </svg>
               </a>
               <a
-                href="https://abhilaksharora.com/x"
+                href="https://durgeshwant.com/x"
                 target="_blank"
                 rel="noreferrer"
                 title="X"

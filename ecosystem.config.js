@@ -1,7 +1,7 @@
 module.exports = {
   apps: [
     {
-      name: "synkrypt-server",
+      name: "denv-server",
       cwd: "./server",
       script: "index.ts",
       interpreter: "bun",

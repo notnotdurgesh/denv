@@ -1,31 +1,31 @@
 services:
-  synkrypt-db:
+  denv-db:
     image: postgres:15-alpine
-    container_name: synkrypt-db
+    container_name: denv-db
     restart: always
     environment:
-      POSTGRES_USER: ${DB_USER:-synkrypt}
+      POSTGRES_USER: ${DB_USER:-denv}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-REDACTED_DB_PASSWORD}
-      POSTGRES_DB: ${DB_NAME:-synkrypt}
+      POSTGRES_DB: ${DB_NAME:-denv}
     ports:
       - "5432:5432"
     volumes:
-      - synkrypt_data:/var/lib/postgresql/data
+      - denv_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-synkrypt} -d ${DB_NAME:-synkrypt}"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-denv} -d ${DB_NAME:-denv}"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 10s
 
-  synkrypt-redis:
+  denv-redis:
     image: redis:7-alpine
-    container_name: synkrypt-redis
+    container_name: denv-redis
     restart: always
     ports:
       - "6379:6379"
     volumes:
-      - synkrypt_redis_data:/data
+      - denv_redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -33,37 +33,42 @@ services:
       retries: 5
       start_period: 10s
 
-  synkrypt-server:
+  denv-server:
     build:
       context: .
       dockerfile: server/Dockerfile
-    container_name: synkrypt-server
+    container_name: denv-server
     restart: always
     ports:
       - "2809:2809"
     environment:
       PORT: 2809
-      DATABASE_URL: postgresql://${DB_USER:-synkrypt}:${DB_PASSWORD:-REDACTED_DB_PASSWORD}@synkrypt-db:5432/${DB_NAME:-synkrypt}
-      SESSION_REDIS_URL: redis://synkrypt-redis:6379
+      DATABASE_URL: postgresql://${DB_USER:-denv}:${DB_PASSWORD:-REDACTED_DB_PASSWORD}@denv-db:5432/${DB_NAME:-denv}
+      SESSION_REDIS_URL: redis://denv-redis:6379
       SERVER_SECRET: ${SERVER_SECRET:-REDACTED_SERVER_SECRET}
+      DENV_SERVER_KEY: ${DENV_SERVER_KEY:-2d97a112691cd9165d68b5b54f7e6be05adb93c31c088bb228e1218d0c332882}
       CORS_ORIGIN: http://localhost:8080
+      NODE_ENV: production
+      COOKIE_SECURE: false
+      PUBLIC_REGISTRATION_ENABLED: true
+      LOG_LEVEL: debug
     depends_on:
-      - synkrypt-db
-      - synkrypt-redis
+      - denv-db
+      - denv-redis
 
-  synkrypt-web:
+  denv-web:
     build:
       context: .
       dockerfile: web/Dockerfile
-    container_name: synkrypt-web
+    container_name: denv-web
     restart: always
     ports:
       - "8080:80"
     environment:
-      VITE_SYNKRYPT_SERVER_URL: http://localhost:2809
+      VITE_DENV_SERVER_URL: http://localhost:2809
     depends_on:
-      - synkrypt-server
+      - denv-server
 
 volumes:
-  synkrypt_data:
-  synkrypt_redis_data:
+  denv_data:
+  denv_redis_data:

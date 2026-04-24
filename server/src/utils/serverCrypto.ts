@@ -7,13 +7,13 @@ type EncryptedPayload = {
   tag: string;
 };
 
-// HARD-04 FIX: Cache SYNKRYPT_SERVER_KEY at module load time. If unset or invalid,
+// HARD-04 FIX: Cache DENV_SERVER_KEY at module load time. If unset or invalid,
 // crash immediately. Reading from env on every call is a performance hit and
 // creates inconsistency if the env var changes at runtime.
-const SERVER_KEY_HEX = process.env.SYNKRYPT_SERVER_KEY;
+const SERVER_KEY_HEX = process.env.DENV_SERVER_KEY;
 if (!SERVER_KEY_HEX || SERVER_KEY_HEX.length !== 64) {
-  logger.error('SYNKRYPT_SERVER_KEY must be set to a 64-character hex string for server-side crypto. Refusing to start.');
-  throw new Error('SYNKRYPT_SERVER_KEY must be set to a 64-character hex string for server-side crypto.');
+  logger.error('DENV_SERVER_KEY must be set to a 64-character hex string for server-side crypto. Refusing to start.');
+  throw new Error('DENV_SERVER_KEY must be set to a 64-character hex string for server-side crypto.');
 }
 const CACHED_SERVER_KEY = Buffer.from(SERVER_KEY_HEX, 'hex');
 

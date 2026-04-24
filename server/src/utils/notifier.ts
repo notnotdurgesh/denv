@@ -62,11 +62,11 @@ export async function notifyRestrictedAccess(
       if (!user) return;
 
       const message = {
-        text: `*Synkrypt Security Alert: Restricted Secret Access*`,
+        text: `*DenV Security Alert: Restricted Secret Access*`,
         blocks: [
           {
             type: 'section',
-            text: { type: 'mrkdwn', text: `*Synkrypt Governance: Restricted Access Detected*` },
+            text: { type: 'mrkdwn', text: `*DenV Governance: Restricted Access Detected*` },
           },
           {
             type: 'section',

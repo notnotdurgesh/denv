@@ -9,7 +9,7 @@ const pool = new Pool({
     process.env.DATABASE_URL ||
     // SECURITY: No password fallback — if DB_PASSWORD is missing, the connection
     // will fail with a clear auth error rather than using a well-known default.
-    `postgresql://${process.env.DB_USER || process.env.POSTGRES_USER || 'synkrypt'}:${process.env.DB_PASSWORD || process.env.POSTGRES_PASSWORD || ''}@${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || '5432'}/${process.env.DB_NAME || process.env.POSTGRES_DB || 'synkrypt'}` as string,
+    `postgresql://${process.env.DB_USER || process.env.POSTGRES_USER || 'denv'}:${process.env.DB_PASSWORD || process.env.POSTGRES_PASSWORD || ''}@${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || '5432'}/${process.env.DB_NAME || process.env.POSTGRES_DB || 'denv'}` as string,
   // PERF-04 FIX: Configure connection pool limits from env vars to prevent
   // connection exhaustion under load with long-running transactions.
   max: Number(process.env.DB_POOL_MAX) || 20,

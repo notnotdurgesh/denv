@@ -2,7 +2,7 @@ import { redis, connectRedis } from './redisClient';
 import logger from './logger';
 
 const SECRET_CACHE_TTL_SECONDS = Number(process.env.SECRET_CACHE_TTL_SECONDS) || 300; // 5 minutes
-const SECRET_CACHE_PREFIX = 'synkrypt:secretenv:';
+const SECRET_CACHE_PREFIX = 'denv:secretenv:';
 
 export type CachedSecretRow = {
   id: string;

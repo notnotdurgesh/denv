@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "synkrypt-test-app",
+      "name": "denv-test-app",
       "dependencies": {
         "chalk": "^4.1.2",
         "express": "^5.2.1",

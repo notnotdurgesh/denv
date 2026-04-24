@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { GLOBAL_CONFIG_DIR, ensureDirs, getUsablePrivateKey } from "./config";
 
 const CACHE_DIR = path.join(GLOBAL_CONFIG_DIR, "cache");
-const CACHE_TTL_SECONDS = Number(process.env.SYNKRYPT_SECRET_CACHE_TTL_SECONDS || "3600");
+const CACHE_TTL_SECONDS = Number(process.env.DENV_SECRET_CACHE_TTL_SECONDS || "3600");
 
 export type SecretCachePayload = {
   projectId: string;
@@ -21,13 +21,13 @@ function getCacheFilePath(projectId: string, environment: string) {
 }
 
 function getEncryptionKey(): Buffer | null {
-  const envKey = process.env.SYNKRYPT_SECRET_CACHE_KEY;
+  const envKey = process.env.DENV_SECRET_CACHE_KEY;
   if (envKey && envKey.length > 0) {
     // MED-03 FIX: Derive cache key from env var using PBKDF2 instead of raw SHA-256.
     // Raw SHA-256 is a fast hash; an attacker who steals the cache file and knows
     // the derivation input can crack the key nearly instantly.
     // PBKDF2 with 100,000 iterations adds meaningful work factor.
-    return crypto.pbkdf2Sync(envKey, 'synkrypt-offline-cache-v1', 100000, 32, 'sha256');
+    return crypto.pbkdf2Sync(envKey, 'DENV-offline-cache-v1', 100000, 32, 'sha256');
   }
 
   try {
@@ -35,7 +35,7 @@ function getEncryptionKey(): Buffer | null {
     // MED-03 FIX: Apply PBKDF2 to the private key PEM as well.
     // If the private key is the derivation input, a fast SHA-256 means that
     // anyone with the private key can also decrypt all cache files immediately.
-    return crypto.pbkdf2Sync(privateKey, 'synkrypt-offline-cache-v1', 100000, 32, 'sha256');
+    return crypto.pbkdf2Sync(privateKey, 'DENV-offline-cache-v1', 100000, 32, 'sha256');
   } catch {
     return null;
   }

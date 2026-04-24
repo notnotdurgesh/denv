@@ -1,6 +1,6 @@
 // Central wrapper for all server logic
 const BASE_URL =
-  process.env.SYNKRYPT_SERVER_URL || "https://synkrypt.abhilaksharora.com/api";
+  process.env.DENV_SERVER_URL || "https://denv.durgeshwant.com/api";
 
 import { getSession } from "./config";
 
@@ -27,7 +27,7 @@ export async function request(method: string, path: string, body?: any) {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const maxRetries = Number(process.env.SYNKRYPT_API_RETRY_COUNT || "2");
+  const maxRetries = Number(process.env.DENV_API_RETRY_COUNT || "2");
   let attempt = 0;
   let lastError: any;
 
@@ -171,7 +171,7 @@ export async function apiFetch<T = any>(path: string, options: any = {}): Promis
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const maxRetries = Number(process.env.SYNKRYPT_API_RETRY_COUNT || '2');
+  const maxRetries = Number(process.env.DENV_API_RETRY_COUNT || '2');
   let attempt = 0;
   let lastError: any;
 

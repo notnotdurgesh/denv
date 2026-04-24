@@ -19,11 +19,13 @@ import {
   deleteSession,
   GLOBAL_CONFIG_DIR,
   getDefaultEnvironment,
+  saveIdentity,
 } from "./src/utils/config";
 import { loadSecretCache, saveSecretCache, clearSecretCache } from "./src/utils/secretCache";
 import type { LinkedProject } from "./src/utils/config";
 import { assertEnvironment, ALLOWED_ENVIRONMENTS } from "./src/utils/environment";
 import { api } from "./src/utils/api";
+import { deriveKeyFromPassword, decryptSymmetric, importPrivateKey } from "./src/utils/crypto";
 
 import { version } from "./package.json";
 import {
@@ -67,7 +69,7 @@ function getProjectOfflineEnabled(project: ProjectSelection) {
 }
 
 async function performLogin(email?: string, password?: string) {
-  p.intro(pc.bgCyan(pc.black(" synkrypt auth ")));
+  p.intro(pc.bgCyan(pc.black(" denv auth ")));
 
   if (!email) {
     email = (await p.text({
@@ -84,15 +86,7 @@ async function performLogin(email?: string, password?: string) {
     password = (await p.password({
       message: "🔐 Password:",
       mask: "•",
-      validate: (value) => {
-        if (!value) return "Password is required";
-      },
     })) as string;
-  }
-
-  if (p.isCancel(email) || p.isCancel(password)) {
-    p.outro("Authentication cancelled.");
-    process.exit(0);
   }
 
   const s = p.spinner();
@@ -100,8 +94,8 @@ async function performLogin(email?: string, password?: string) {
 
   try {
     const BASE_URL =
-      process.env.SYNKRYPT_SERVER_URL ||
-      "https://synkrypt.abhilaksharora.com/api";
+      process.env.DENV_SERVER_URL ||
+      "https://denv.durgeshwant.com/api";
     const res = await fetch(`${BASE_URL}/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -119,10 +113,46 @@ async function performLogin(email?: string, password?: string) {
     }
 
     const cookie = res.headers.get("set-cookie");
-    const match = cookie?.match(/synkrypt_session=([^;]+)/);
+    const match = cookie?.match(/denv_session=([^;]+)/);
     if (!match || !match[1]) throw new Error("No session token returned.");
 
     saveSession(match[1]);
+
+    // Fetch encrypted private key
+    s.start("Fetching encryption keys...");
+    const keyRes = await fetch(`${BASE_URL}/auth/key`, {
+      method: "GET",
+      headers: { 
+        "Content-Type": "application/json",
+        "Cookie": `denv_session=${match[1]}`,
+      },
+    });
+
+    if (!keyRes.ok) {
+      const body = await keyRes.text();
+      let err = body || `HTTP ${keyRes.status}`;
+      try {
+        const data = JSON.parse(body);
+        if (data.error) err = data.error;
+      } catch {}
+      throw new Error(`Failed to fetch encryption keys: ${err}`);
+    }
+
+    const keyData = await keyRes.json() as { encryptedPrivateKey?: string };
+    if (!keyData.encryptedPrivateKey) {
+      throw new Error("User missing E2EE keys. Please re-register.");
+    }
+
+    // Decrypt private key using password
+    s.start("Decrypting private key...");
+    const encryptedKeyObj = JSON.parse(keyData.encryptedPrivateKey);
+    const saltHex = encryptedKeyObj.salt || "00000000000000000000000000000000";
+    const wrapKey = deriveKeyFromPassword(password!, saltHex);
+    const privateKeyPem = decryptSymmetric(encryptedKeyObj, wrapKey);
+
+    // Save identity
+    saveIdentity({ privateKey: privateKeyPem });
+
     s.stop("Authenticated successfully.");
     p.outro(pc.green("Welcome back to DenV!"));
   } catch (err: any) {
@@ -138,7 +168,7 @@ function resolveEnvironment(optionsEnv?: string) {
   if (!env) {
     printError(
       "Environment is required for this workspace.",
-      "Use --env or run 'synkrypt init' to set a default environment for this workspace.",
+      "Use --env or run 'denv init' to set a default environment for this workspace.",
     );
     process.exit(1);
   }
@@ -166,7 +196,7 @@ async function resolveProject(projectOption?: string): Promise<LinkedProject> {
       } catch (err: any) {
         printError(
           `Unable to resolve project '${projectOption}'.`,
-          "Use a linked project with 'synkrypt context list' or link it with 'synkrypt use <projectKey>'.",
+          "Use a linked project with 'denv context list' or link it with 'denv use <projectKey>'.",
         );
         process.exit(1);
       }
@@ -181,7 +211,7 @@ async function resolveSelectedProject(projectOption?: string) {
   if (!project) {
     printError(
       "No project selected.",
-      "Run 'synkrypt init' to link a project, or use 'synkrypt use <projectKey>' first.",
+      "Run 'denv init' to link a project, or use 'denv use <projectKey>' first.",
     );
     process.exit(1);
   }
@@ -221,7 +251,7 @@ function formatProjectLabel(project: ProjectSelection) {
 
 const program = new Command();
 program
-  .name("synkrypt")
+  .name("denv")
   .description("DenV CLI — Developer tools")
   .version(version);
 
@@ -246,14 +276,14 @@ program
 
 program
   .command("init")
-  .description("Initialize the local Synkrypt workspace and link a project")
+  .description("Initialize the local denv workspace and link a project")
   .option("-e, --email <email>", "User email")
   .option("-p, --password <password>", "User password")
   .option("--org <orgId>", "Organization ID to use")
   .option("--project <project>", "Project ID or project key to link")
   .option("--env <env>", "Default environment for workspace operations")
   .action(async (options) => {
-    p.intro(pc.bgCyan(pc.black(" synkrypt init ")));
+    p.intro(pc.bgCyan(pc.black(" denv init ")));
 
     // LOW-03: Warn when password is supplied as a CLI flag (consistent with login command).
     if (options.password) {
@@ -275,7 +305,7 @@ program
         if (!selectedOrg) {
           printError(
             `Organization '${orgId}' was not found or is not accessible.`,
-            "Use a valid organization ID or run 'synkrypt init' without --org to choose from available organizations.",
+            "Use a valid organization ID or run 'denv init' without --org to choose from available organizations.",
           );
           process.exit(1);
         }
@@ -395,7 +425,7 @@ program
       if (!selectedProject) {
         printError(
           "Project selection failed.",
-          "Run 'synkrypt init' again with a valid project or use 'synkrypt use <projectKey>'.",
+          "Run 'denv init' again with a valid project or use 'denv use <projectKey>'.",
         );
         process.exit(1);
       }
@@ -421,7 +451,7 @@ program
         console.log(`Organization: ${selectedOrg.name} (${selectedOrg.id})`);
       }
       console.log(`Default environment: ${environment}`);
-      p.outro("Initialization complete. Run 'synkrypt status' to review the current workspace state.");
+      p.outro("Initialization complete. Run 'denv status' to review the current workspace state.");
     } catch (err: any) {
       printError("Initialization failed.", err?.message || "Unexpected error.");
       process.exit(1);
@@ -434,13 +464,13 @@ program
   .action(() => {
     const config = getProjectConfig();
     if (!config) {
-      console.log("No local Synkrypt workspace configuration found.");
-      console.log("Run 'synkrypt init' or 'synkrypt use <projectKey>' to get started.");
+      console.log("No local denv workspace configuration found.");
+      console.log("Run 'denv init' or 'denv use <projectKey>' to get started.");
       return;
     }
 
     console.log("Workspace configuration:");
-    console.log(`- Config file: ${path.resolve(".synkrypt/config.json")}`);
+    console.log(`- Config file: ${path.resolve(".denv/config.json")}`);
     console.log(`- Default environment: ${config.defaultEnvironment || "not set"}`);
     if (config.currentProjectId) {
       const project = config.projects?.[config.currentProjectId];
@@ -507,7 +537,7 @@ program
         const lines = Object.entries(cached.secrets).map(([key, val]) => `${key}=${val}`);
         fs.writeFileSync(".env", lines.join("\n") + "\n");
         console.log(` Wrote ${lines.length} cached secrets to .env`);
-        console.log(" Offline cache used. Run 'synkrypt pull' without --offline to refresh from the server.");
+        console.log(" Offline cache used. Run 'denv pull' without --offline to refresh from the server.");
         return;
       }
 
@@ -524,7 +554,7 @@ program
       // "[object Object]" to the .env file. The simple `pull` flow uses the server's
       // master-key decrypt path (for can_view secrets). If the server returns an object
       // it means this secret is E2EE-only and requires a private key to decrypt.
-      // Use `synkrypt run` for full E2EE injection, or `synkrypt secret pull` for
+      // Use `denv run` for full E2EE injection, or `denv secret pull` for
       // E2EE-aware .env generation.
       const plainSecrets: Record<string, string> = {};
       let skippedE2eeCount = 0;
@@ -549,7 +579,7 @@ program
         console.warn(
           `⚠️  Skipped ${skippedE2eeCount} E2EE-encrypted secret(s) that require a private key to decrypt.`,
         );
-        console.warn(`   Use 'synkrypt run' to inject them directly, or 'synkrypt secret pull' for E2EE-aware .env generation.`);
+        console.warn(`   Use 'denv run' to inject them directly, or 'denv secret pull' for E2EE-aware .env generation.`);
       }
       console.log(
         `⚠️  Note: Restricted secrets (can_view=false) are omitted. Use 'run' to inject them.`,
@@ -687,7 +717,7 @@ program
   });
 
 function buildSafeExecutionEnv(secrets: Record<string, string>, inheritEnv: boolean) {
-  const sensitiveKeys = ["SYNKRYPT_SESSION_TOKEN", "SYNKRYPT_PRIVATE_KEY"];
+  const sensitiveKeys = ["DENV_SESSION_TOKEN", "DENV_PRIVATE_KEY"];
 
   const baseEnv: Record<string, string> = {
     PATH: process.env.PATH || "",
@@ -710,11 +740,11 @@ function buildSafeExecutionEnv(secrets: Record<string, string>, inheritEnv: bool
 
   const safeEnv = inheritEnv ? { ...inheritedEnv, ...secrets } : { ...baseEnv, ...secrets };
 
-  safeEnv.SYNKRYPT_START_TIME = Date.now().toString();
+  safeEnv.DENV_START_TIME = Date.now().toString();
   return safeEnv;
 }
 
-const DEFAULT_SECRET_BATCH_SIZE = Number(process.env.SYNKRYPT_SECRET_BATCH_SIZE || "1000");
+const DEFAULT_SECRET_BATCH_SIZE = Number(process.env.DENV_SECRET_BATCH_SIZE || "1000");
 const MIN_SECRET_BATCH_SIZE = 50;
 
 function resolveSecretBatchSize(cliBatchSize?: number) {
@@ -922,7 +952,7 @@ contextCommand
     const currentProjectId = getProjectConfig()?.currentProjectId;
 
     if (!Object.keys(projects).length) {
-      console.log("No projects linked. Use 'synkrypt use <projectKey>' to link a project.");
+      console.log("No projects linked. Use 'denv use <projectKey>' to link a project.");
       return;
     }
 
@@ -1155,7 +1185,7 @@ program
   .action((options) => {
     const isWindows = process.platform === "win32";
     const installBase =
-      process.env.SYNKRYPT_INSTALL_BASE_URL || "https://synkrypt.abhilaksharora.com";
+      process.env.DENV_INSTALL_BASE_URL || "https://denv.durgeshwant.com";
 
     // MED-NEW-07 FIX: Validate installBase to prevent code execution via a tampered env var.
     // The base URL is used directly in a shell command (curl ... | bash / irm ... | iex).
@@ -1166,15 +1196,15 @@ program
         parsedBase = new URL(installBase);
       } catch {
         printError(
-          "SYNKRYPT_INSTALL_BASE_URL is not a valid URL.",
-          "Must be a valid HTTPS URL, e.g. https://synkrypt.abhilaksharora.com",
+          "DENV_INSTALL_BASE_URL is not a valid URL.",
+          "Must be a valid HTTPS URL, e.g. https://denv.durgeshwant.com",
         );
         process.exit(1);
         return;
       }
       if (parsedBase.protocol !== 'https:') {
         printError(
-          "SYNKRYPT_INSTALL_BASE_URL must use HTTPS.",
+          "DENV_INSTALL_BASE_URL must use HTTPS.",
           "Non-HTTPS update sources are not permitted for security reasons.",
         );
         process.exit(1);
@@ -1182,7 +1212,7 @@ program
       // Reject any characters that could break out of the shell command
       if (/[;&|`$(){}\[\]<>\'\"\\]/.test(installBase)) {
         printError(
-          "SYNKRYPT_INSTALL_BASE_URL contains invalid characters.",
+          "DENV_INSTALL_BASE_URL contains invalid characters.",
           "The URL must not contain shell metacharacters.",
         );
         process.exit(1);
@@ -1234,7 +1264,7 @@ program
 
 program
   .command("version")
-  .description("Show the current Synkrypt CLI version")
+  .description("Show the current denv CLI version")
   .action(() => {
     console.log(version);
   });
@@ -1244,13 +1274,13 @@ program
   .description("Remove the DenV CLI from your system")
   .option(
     "--purge",
-    "Also remove all local configuration and session data (~/.synkrypt)",
+    "Also remove all local configuration and session data (~/.denv)",
   )
   .action((options) => {
     const isWindows = process.platform === "win32";
     const binaryPath = isWindows
-      ? path.join(os.homedir(), ".synkrypt", "bin", "synkrypt.exe")
-      : "/usr/local/bin/synkrypt";
+      ? path.join(os.homedir(), ".denv", "bin", "denv.exe")
+      : "/usr/local/bin/denv";
 
     console.log("Preparing to uninstall DenV...");
 
@@ -1293,7 +1323,7 @@ program
       if (isWindows) {
         console.error("Try running this command in an elevated PowerShell (Run as Administrator).");
       } else {
-        console.error("Try running: sudo synkrypt uninstall");
+        console.error("Try running: sudo denv uninstall");
       }
     }
   });

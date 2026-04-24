@@ -7,9 +7,9 @@ const app = express();
 const port = process.env.PORT || 3000;
 const bootTime = Date.now();
 const bootTimeHr = process.hrtime.bigint();
-const startTime = process.env.SYNKRYPT_START_TIME;
+const startTime = process.env.DENV_START_TIME;
 
-console.log("\n" + chalk.cyan.bold(" 🛡️  SYNKRYPT PRODUCTION-TEST BACKEND "));
+console.log("\n" + chalk.cyan.bold(" 🛡️  DENV PRODUCTION-TEST BACKEND "));
 console.log(chalk.gray("─────────────────────────────────────────"));
 
 // 1. Secret Injection Verification
@@ -71,7 +71,7 @@ app.get("/", (req, res) => {
   res.json({
     name: "DenV Validation API",
     status: "Operational",
-    environment: process.env.SYNKRYPT_ENV || "unknown",
+    environment: process.env.DENV_ENV || "unknown",
   });
 });
 
@@ -107,7 +107,7 @@ app.post("/login", (req, res) => {
     signed_with:
       SERVER_SECRET === "fallback-secret-if-missing"
         ? "UNSAFE FALLBACK"
-        : "SECURE SYNKRYPT KEY",
+        : "SECURE DENV KEY",
   });
 });
 
@@ -122,7 +122,7 @@ app.get("/security-drill", (req, res) => {
     database_url_preview: foundInCode
       ? `${process.env.DATABASE_URL.substring(0, 15)}...`
       : "NOT_AVAILABLE",
-    note: "If this key is marked as 'Restricted', it will NOT appear in 'synkrypt pull' but successfully connect above.",
+    note: "If this key is marked as 'Restricted', it will NOT appear in 'DENV pull' but successfully connect above.",
   });
 });
 
@@ -143,7 +143,7 @@ app.get("/profile", async (req, res) => {
   }
 
   res.json({
-    synkrypt_metrics: {
+    DENV_metrics: {
       injection_overhead: startTime
         ? `${Date.now() - Number(startTime)}ms`
         : "unknown",

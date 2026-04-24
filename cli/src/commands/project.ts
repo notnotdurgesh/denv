@@ -5,7 +5,7 @@ import { decryptSymmetric, encryptAsymmetric, decryptAsymmetric, encryptSymmetri
 import { ALLOWED_ENVIRONMENTS } from "../utils/environment";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
-// These match the exact shapes returned by the Synkrypt server.
+// These match the exact shapes returned by the DenV server.
 
 type UserResponse = {
   id: string;
@@ -58,7 +58,7 @@ type ProjectMembersResponse = {
 export async function createProjectCommand(projectId: string, options: { org: string }) {
   const identity = getIdentity();
   if (!identity?.publicKey) {
-    console.error(" Private key not found. Please run 'synkrypt login' first, or set SYNKRYPT_PRIVATE_KEY.");
+    console.error(" Private key not found. Please run 'denv login' first, or set DENV_PRIVATE_KEY.");
     process.exit(1);
   }
   const projectKey = crypto.randomBytes(32).toString("hex");

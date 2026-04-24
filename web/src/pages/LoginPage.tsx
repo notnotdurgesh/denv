@@ -91,11 +91,17 @@ export default function LoginPage() {
           return;
         }
 
-        if (!data.user.encryptedPrivateKey || !data.user.publicKey) {
+        if (!data.user.publicKey) {
           throw new Error("User missing E2EE keys. Please re-register.");
         }
         
-        const encryptedKeyObj = JSON.parse(data.user.encryptedPrivateKey);
+        // Fetch encrypted private key from dedicated endpoint
+        const keyData = await api.getPrivateKey();
+        if (!keyData.encryptedPrivateKey) {
+          throw new Error("User missing E2EE keys. Please re-register.");
+        }
+        
+        const encryptedKeyObj = JSON.parse(keyData.encryptedPrivateKey);
         const saltHex = encryptedKeyObj.salt || "00000000000000000000000000000000";
         const wrapKey = await deriveKeyFromPassword(form.password, saltHex);
         const privateKeyPem = await decryptSymmetric(encryptedKeyObj, wrapKey);
@@ -104,7 +110,8 @@ export default function LoginPage() {
         // Pass it to context to save in state and IndexedDB
         await login({
           ...data.user,
-          privateKey: cryptoKey
+          privateKey: cryptoKey,
+          publicKey: data.user.publicKey
         });
       }
       navigate("/dashboard");
@@ -121,11 +128,17 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const data = await api.verifyMfaLogin({ tempToken, code: form.mfaCode });
-      if (!data.user.encryptedPrivateKey || !data.user.publicKey) {
+      if (!data.user.publicKey) {
         throw new Error("User missing E2EE keys. Please re-register.");
       }
 
-      const encryptedKeyObj = JSON.parse(data.user.encryptedPrivateKey);
+      // Fetch encrypted private key from dedicated endpoint
+      const keyData = await api.getPrivateKey();
+      if (!keyData.encryptedPrivateKey) {
+        throw new Error("User missing E2EE keys. Please re-register.");
+      }
+
+      const encryptedKeyObj = JSON.parse(keyData.encryptedPrivateKey);
       const saltHex = encryptedKeyObj.salt || "00000000000000000000000000000000";
       const wrapKey = await deriveKeyFromPassword(form.password, saltHex);
       const privateKeyPem = await decryptSymmetric(encryptedKeyObj, wrapKey);
@@ -133,7 +146,8 @@ export default function LoginPage() {
       
       await login({
         ...data.user,
-        privateKey: cryptoKey
+        privateKey: cryptoKey,
+        publicKey: data.user.publicKey
       });
       navigate("/dashboard");
     } catch (err: any) {
@@ -169,7 +183,7 @@ export default function LoginPage() {
           </div>
           <div className="text-center">
             <h1 className="text-3xl font-bold tracking-tighter text-foreground leading-none">
-              Synk<span className="text-primary">rypt</span>
+              Den<span className="text-primary">V</span>
             </h1>
             <p className="text-sm uppercase tracking-[0.4em] text-muted-foreground/60 font-bold mt-2 ml-1">
               Universal Secrets Infrastructure

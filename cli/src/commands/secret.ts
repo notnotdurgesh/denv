@@ -157,7 +157,7 @@ export async function setOrganizationSecretCommand(
   // There is no /orgs/:id/secrets endpoint — secrets always belong to a project.
   if (!options.project) {
     console.error(" Organization secrets must be stored in a project. Use --project <projectId> to specify which project.");
-    console.error(" Tip: Use 'synkrypt secret set KEY=VALUE --env <env>' when inside a linked project directory.");
+    console.error(" Tip: Use 'denv secret set KEY=VALUE --env <env>' when inside a linked project directory.");
     process.exit(1);
   }
 

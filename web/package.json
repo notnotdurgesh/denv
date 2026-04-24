@@ -1,5 +1,5 @@
 {
-  "name": "@synkrypt/web",
+  "name": "@denv/web",
   "private": true,
   "version": "0.0.0",
   "type": "module",

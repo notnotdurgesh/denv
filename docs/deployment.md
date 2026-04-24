@@ -14,10 +14,10 @@ Before starting, ensure your server has the following installed:
 
 ## Step 1: Server Preparation
 
-Clone your repository to the server (e.g., `/var/www/synkrypt`) and install dependencies:
+Clone your repository to the server (e.g., `/var/www/denv`) and install dependencies:
 
 ```bash
-cd /var/www/synkrypt
+cd /var/www/denv
 bun install
 ```
 
@@ -25,8 +25,8 @@ bun install
 Create a `.env` file in the `server/` directory:
 
 ```bash
-# /var/www/synkrypt/server/.env
-DATABASE_URL=postgresql://user:password@localhost:5432/synkrypt
+# /var/www/denv/server/.env
+DATABASE_URL=postgresql://user:password@localhost:5432/denv
 SERVER_SECRET=your_64_char_hex_secret
 CORS_ORIGIN=https://vault.yourdomain.com
 PORT=2809
@@ -74,10 +74,10 @@ Check status with `pm2 status`. Logs are available in `./server/logs/`.
 Edit the `Caddyfile` in the root (or copy it to `/etc/caddy/Caddyfile`) and update your domain:
 
 ```caddy
-# /var/www/synkrypt/Caddyfile
+# /var/www/denv/Caddyfile
 vault.yourdomain.com {
     # Serve the static frontend
-    root * /var/www/synkrypt/web/dist
+    root * /var/www/denv/web/dist
     file_server
     try_files {path} /index.html
 
@@ -93,7 +93,7 @@ vault.yourdomain.com {
 Apply the configuration:
 
 ```bash
-sudo caddy reload --config /var/www/synkrypt/Caddyfile
+sudo caddy reload --config /var/www/denv/Caddyfile
 ```
 
 ---
@@ -114,7 +114,7 @@ To deploy updates in the future:
 git pull
 bun install
 bun run build
-pm2 restart synkrypt-server
+pm2 restart denv-server
 ```
 
 > [!TIP]

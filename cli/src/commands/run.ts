@@ -51,7 +51,7 @@ export async function runCommand(commandArgs: string[], options: { env: string }
   assertEnvironment(environment);
 
   if (commandArgs.length === 0) {
-    console.error(" No command provided. Usage: synkrypt run <command> [args...]");
+    console.error(" No command provided. Usage: denv run <command> [args...]");
     process.exit(1);
   }
 

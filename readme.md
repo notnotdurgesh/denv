@@ -1,6 +1,6 @@
 # DenV: Simplified Secrets Management
 
-[![Platform: Self-Hostable](https://img.shields.io/badge/Platform-Self--Hostable-blueviolet?style=flat-square)](https://github.com/abhilaksh-arora/synkrypt)
+[![Platform: Self-Hostable](https://img.shields.io/badge/Platform-Self--Hostable-blueviolet?style=flat-square)](https://github.com/durgeshwant/denv)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
 **DenV** is a zero-trust secrets manager that injects configuration directly into your applications at runtime. Security that stays out of your way.
@@ -13,14 +13,14 @@ Install the standalone binary with a single command:
 
 | Platform          | Installation Command                                                         |
 | :---------------- | :--------------------------------------------------------------------------- |
-| **macOS / Linux** | `curl -fsSL https://synkrypt.abhilaksharora.com/install.sh \| bash`          |
-| **Windows**       | `powershell -c "irm https://synkrypt.abhilaksharora.com/install.ps1 \| iex"` |
+| **macOS / Linux** | `curl -fsSL https://denv.durgeshwant.com/install.sh \| bash`          |
+| **Windows**       | `powershell -c "irm https://denv.durgeshwant.com/install.ps1 \| iex"` |
 
 ---
 
 ## 🗺 Workflow Overview
 
-Before using the CLI, follow these steps in the [DenV Dashboard](https://synkrypt.abhilaksharora.com):
+Before using the CLI, follow these steps in the [DenV Dashboard](https://denv.durgeshwant.com):
 
 1. **Dashboard Login**: Sign up and create your organization.
 2. **Initialize Organization**: You must create or join an **Organization/Team** first. This is the cryptographic home for all your projects.
@@ -35,7 +35,7 @@ Before using the CLI, follow these steps in the [DenV Dashboard](https://synkryp
 ### 1. Authenticate
 
 ```bash
-synkrypt login
+denv login
 ```
 
 ### 2. Link your Project
@@ -43,7 +43,7 @@ synkrypt login
 Navigate to your project folder and link it using your Project Key (found in the dashboard).
 
 ```bash
-synkrypt use <project-key>
+denv use <project-key>
 ```
 
 ### 3. Run Securely
@@ -52,13 +52,13 @@ Inject your environment variables directly into your process.
 
 ```bash
 # Run in development
-synkrypt run --env dev bun run dev
+denv run --env dev bun run dev
 
 # Run in production
-synkrypt run --env prod -- bun run start
+denv run --env prod -- bun run start
 
 # Docker Compose with staging environment
-synkrypt run --env staging -- docker-compose up
+denv run --env staging -- docker-compose up
 ```
 
 ---
@@ -67,13 +67,13 @@ synkrypt run --env staging -- docker-compose up
 
 | Command                             | Description                                |
 | :---------------------------------- | :----------------------------------------- |
-| `synkrypt login`                    | Authenticate your local device.            |
-| `synkrypt use <key>`                | Link the current directory to a project.   |
-| `synkrypt run --env <env> -- <cmd>` | Inject secrets and execute a command.      |
-| `synkrypt pull`                     | Sync cloud secrets to a local `.env` file. |
-| `synkrypt push`                     | Bulk upload a local `.env` to the cloud.   |
-| `synkrypt update`                   | Self-update to the latest version.         |
-| `synkrypt uninstall`                | Cleanly remove DenV from your system.  |
+| `denv login`                    | Authenticate your local device.            |
+| `denv use <key>`                | Link the current directory to a project.   |
+| `denv run --env <env> -- <cmd>` | Inject secrets and execute a command.      |
+| `denv pull`                     | Sync cloud secrets to a local `.env` file. |
+| `denv push`                     | Bulk upload a local `.env` to the cloud.   |
+| `denv update`                   | Self-update to the latest version.         |
+| `denv uninstall`                | Cleanly remove DenV from your system.  |
 
 ---
 
@@ -93,8 +93,8 @@ DenV is fully self-hostable for organizations requiring absolute data sovereignt
 ### Node Setup
 
 ```bash
-git clone https://github.com/abhilaksh-arora/synkrypt.git
-cd synkrypt
+git clone https://github.com/durgeshwant/denv.git
+cd denv
 bun install
 ```
 
@@ -104,7 +104,7 @@ Set up your `server/.env`:
 
 ```bash
 PORT=2809
-DATABASE_URL=postgresql://user:pass@localhost:5432/synkrypt
+DATABASE_URL=postgresql://user:pass@localhost:5432/denv
 SERVER_SECRET=<64_char_hex_root_key>
 ```
 

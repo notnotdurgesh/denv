@@ -1,5 +1,5 @@
 # DenV CLI Installer for Windows
-# Usage: irm https://synkrypt.abhilaksharora.com/install.ps1 | iex
+# Usage: irm https://denv.durgeshwant.com/install.ps1 | iex
 
 $ErrorActionPreference = 'Stop'
 
@@ -21,11 +21,11 @@ if ($arch -eq "amd64") {
     Write-Error "Unsupported architecture: $arch"
 }
 
-$zipName = "synkrypt-windows-$archName.zip"
-$downloadUrl = "https://github.com/abhilaksh-arora/synkrypt/releases/latest/download/$zipName"
+$zipName = "denv-windows-$archName.zip"
+$downloadUrl = "https://github.com/durgeshwant/denv/releases/latest/download/$zipName"
 
 # 2. Preparation
-$installDir = Join-Path $HOME ".synkrypt"
+$installDir = Join-Path $HOME ".denv"
 $binDir = Join-Path $installDir "bin"
 $tempZip = Join-Path $env:TEMP $zipName
 
@@ -37,7 +37,7 @@ Write-Host "Downloading DenV for Windows ($archName)..."
 try {
     Invoke-WebRequest -Uri $downloadUrl -OutFile $tempZip -UseBasicParsing
 } catch {
-    Write-Error "Failed to download $zipName from GitHub. The binary might not be released yet.`nVisit: https://github.com/abhilaksh-arora/synkrypt/releases"
+    Write-Error "Failed to download $zipName from GitHub. The binary might not be released yet.`nVisit: https://github.com/durgeshwant/denv/releases"
 }
 
 # 3. Extraction
@@ -59,5 +59,5 @@ if ($currentPath -notlike "*$binDir*") {
 
 # 5. Finalize
 Write-Host "`nDenV CLI installed successfully!" -ForegroundColor Green
-Write-Host "Restart your terminal or run 'refreshenv' (if using Chocolatey) to start using 'synkrypt'."
-Write-Host "Try it out: synkrypt --help`n" -ForegroundColor Blue
+Write-Host "Restart your terminal or run 'refreshenv' (if using Chocolatey) to start using 'denv'."
+Write-Host "Try it out: denv --help`n" -ForegroundColor Blue

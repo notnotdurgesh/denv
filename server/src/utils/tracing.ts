@@ -44,7 +44,7 @@ export interface TracingConfig {
 }
 
 const defaultConfig: TracingConfig = {
-  serviceName: process.env.OTEL_SERVICE_NAME || 'synkrypt-server',
+  serviceName: process.env.OTEL_SERVICE_NAME || 'denv-server',
   jaegerEndpoint: process.env.JAEGER_ENDPOINT,
   prometheusPort: parseInt(process.env.OTEL_PROMETHEUS_PORT || '9464'),
   sampleRate: parseFloat(process.env.OTEL_SAMPLE_RATE || '0.1'),

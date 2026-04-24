@@ -8,7 +8,7 @@ import client from 'prom-client';
 export const registry = new client.Registry();
 
 // Add default Node.js metrics (CPU, memory, event loop, etc.)
-client.collectDefaultMetrics({ register: registry, prefix: 'synkrypt_' });
+client.collectDefaultMetrics({ register: registry, prefix: 'denv_' });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Custom Metrics
@@ -16,7 +16,7 @@ client.collectDefaultMetrics({ register: registry, prefix: 'synkrypt_' });
 
 // HTTP request duration histogram (in seconds)
 export const httpRequestDuration = new client.Histogram({
-  name: 'synkrypt_http_request_duration_seconds',
+  name: 'denv_http_request_duration_seconds',
   help: 'Duration of HTTP requests in seconds',
   labelNames: ['method', 'route', 'status_code'],
   buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
@@ -25,7 +25,7 @@ export const httpRequestDuration = new client.Histogram({
 
 // HTTP request total counter
 export const httpRequestTotal = new client.Counter({
-  name: 'synkrypt_http_requests_total',
+  name: 'denv_http_requests_total',
   help: 'Total number of HTTP requests',
   labelNames: ['method', 'route', 'status_code'],
   registers: [registry],
@@ -33,14 +33,14 @@ export const httpRequestTotal = new client.Counter({
 
 // Active HTTP connections gauge
 export const httpActiveRequests = new client.Gauge({
-  name: 'synkrypt_http_active_requests',
+  name: 'denv_http_active_requests',
   help: 'Number of active HTTP requests',
   registers: [registry],
 });
 
 // Database query duration histogram
 export const dbQueryDuration = new client.Histogram({
-  name: 'synkrypt_db_query_duration_seconds',
+  name: 'denv_db_query_duration_seconds',
   help: 'Duration of database queries in seconds',
   labelNames: ['query_type', 'table'],
   buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1],
@@ -49,7 +49,7 @@ export const dbQueryDuration = new client.Histogram({
 
 // Database query total counter
 export const dbQueryTotal = new client.Counter({
-  name: 'synkrypt_db_queries_total',
+  name: 'denv_db_queries_total',
   help: 'Total number of database queries',
   labelNames: ['query_type', 'table', 'status'],
   registers: [registry],
@@ -57,7 +57,7 @@ export const dbQueryTotal = new client.Counter({
 
 // Redis operation duration histogram
 export const redisOperationDuration = new client.Histogram({
-  name: 'synkrypt_redis_operation_duration_seconds',
+  name: 'denv_redis_operation_duration_seconds',
   help: 'Duration of Redis operations in seconds',
   labelNames: ['operation', 'status'],
   buckets: [0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05],
@@ -66,7 +66,7 @@ export const redisOperationDuration = new client.Histogram({
 
 // Authentication attempts counter
 export const authAttempts = new client.Counter({
-  name: 'synkrypt_auth_attempts_total',
+  name: 'denv_auth_attempts_total',
   help: 'Total authentication attempts',
   labelNames: ['method', 'status'], // method: login, mfa, register; status: success, failure
   registers: [registry],
@@ -74,14 +74,14 @@ export const authAttempts = new client.Counter({
 
 // Session metrics
 export const activeSessions = new client.Gauge({
-  name: 'synkrypt_active_sessions',
+  name: 'denv_active_sessions',
   help: 'Number of active user sessions',
   registers: [registry],
 });
 
 // Error counter for tracking error rates
 export const errorTotal = new client.Counter({
-  name: 'synkrypt_errors_total',
+  name: 'denv_errors_total',
   help: 'Total number of errors',
   labelNames: ['type', 'endpoint', 'status_code'],
   registers: [registry],
@@ -89,7 +89,7 @@ export const errorTotal = new client.Counter({
 
 // Business metric: secrets accessed
 export const secretsAccessed = new client.Counter({
-  name: 'synkrypt_secrets_accessed_total',
+  name: 'denv_secrets_accessed_total',
   help: 'Total number of secret access operations',
   labelNames: ['project_id', 'action'], // action: read, write, delete
   registers: [registry],
@@ -97,7 +97,7 @@ export const secretsAccessed = new client.Counter({
 
 // Business metric: projects created
 export const projectsCreated = new client.Counter({
-  name: 'synkrypt_projects_created_total',
+  name: 'denv_projects_created_total',
   help: 'Total number of projects created',
   labelNames: ['org_id'],
   registers: [registry],
@@ -164,6 +164,6 @@ export async function metricsHandler(req: Request, res: Response) {
 export async function metricsHealthHandler(req: Request, res: Response) {
   res.set('Content-Type', registry.contentType);
   const metric = await registry.getSingleMetric('process_uptime');
-  const text = metric ? await registry.metrics() : 'synkrypt_process_uptime 0';
+  const text = metric ? await registry.metrics() : 'denv_process_uptime 0';
   res.end(text);
 }

@@ -23,6 +23,6 @@
 
     # Logging
     log {
-        output file /var/log/caddy/synkrypt.log
+        output file /var/log/caddy/denv.log
     }
 }

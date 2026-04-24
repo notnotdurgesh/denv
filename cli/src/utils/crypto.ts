@@ -209,3 +209,28 @@ export function decryptAsymmetric(privateKeyPem: string, ciphertextBase64: strin
     );
   }
 }
+
+// ─── Password-based Key Derivation ────────────────────────────────────────────────
+
+/**
+ * Derive a 64-char hex AES-256 key from a password using PBKDF2.
+ * @param password - User password string
+ * @param saltHex - 64-character hex string (32 bytes) salt
+ * @returns 64-character hex string (32 bytes) derived key
+ */
+export function deriveKeyFromPassword(password: string, saltHex: string): string {
+  const salt = Buffer.from(saltHex, "hex");
+  const key = crypto.pbkdf2Sync(password, salt, 100000, 32, "sha256");
+  return key.toString("hex");
+}
+
+/**
+ * Import a PEM private key as a CryptoKey object (for web compatibility).
+ * In Node.js, we just return the PEM string since we use crypto module directly.
+ * @param privateKeyPem - PEM-format private key
+ * @param extractable - Whether the key should be extractable (ignored in Node)
+ * @returns The private key PEM string
+ */
+export function importPrivateKey(privateKeyPem: string, extractable: boolean): string {
+  return privateKeyPem;
+}

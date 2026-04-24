@@ -1,5 +1,5 @@
 {
-  "name": "synkrypt-test-app",
+  "name": "denv-test-app",
   "version": "1.0.0",
   "description": "Validation suite for DenV Secret Governance",
   "main": "index.js",

@@ -33,18 +33,18 @@ function validateServerSecret() {
     process.exit(1);
   }
 
-  // MIN-NEW-03 FIX: Also validate SYNKRYPT_SERVER_KEY used by serverCrypto.ts.
-  const serverKey = process.env.SYNKRYPT_SERVER_KEY;
+  // MIN-NEW-03 FIX: Also validate DENV_SERVER_KEY used by serverCrypto.ts.
+  const serverKey = process.env.DENV_SERVER_KEY;
   if (!serverKey || serverKey.length < 64) {
-    logger.error('FATAL: SYNKRYPT_SERVER_KEY must be a 64-character hex string. Set it in your environment.');
+    logger.error('FATAL: DENV_SERVER_KEY must be a 64-character hex string. Set it in your environment.');
     process.exit(1);
   }
   if (!/^[0-9a-f]{64}$/i.test(serverKey)) {
-    logger.error('FATAL: SYNKRYPT_SERVER_KEY must be a 64-character lowercase hexadecimal string.');
+    logger.error('FATAL: DENV_SERVER_KEY must be a 64-character lowercase hexadecimal string.');
     process.exit(1);
   }
   if (serverKey === secret) {
-    logger.error('FATAL: SYNKRYPT_SERVER_KEY and SERVER_SECRET must be different values. Using the same key for both purposes reduces security.');
+    logger.error('FATAL: DENV_SERVER_KEY and SERVER_SECRET must be different values. Using the same key for both purposes reduces security.');
     process.exit(1);
   }
 }

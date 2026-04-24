@@ -1,6 +1,6 @@
 # DenV CLI
 
-This package builds the `synkrypt` command-line tool.
+This package builds the `denv` command-line tool.
 
 ## Local Development Install (Bun)
 
@@ -13,18 +13,18 @@ bun link
 Verify:
 
 ```bash
-synkrypt --help
+denv --help
 ```
 
 ## Common CLI Commands
 
 ```bash
-synkrypt login
-synkrypt whoami
-synkrypt use <project-key>
-synkrypt pull --env dev
-synkrypt run --env dev -- bun run dev
-synkrypt logout
+denv login
+denv whoami
+denv use <project-key>
+denv pull --env dev
+denv run --env dev -- bun run dev
+denv logout
 ```
 
 ## Building Standalone Binaries
@@ -81,8 +81,8 @@ bun run release:assets
 
 Output:
 
-- `cli/release/synkrypt-<os>-<arch>.tar.xz` (contains a single `synkrypt` binary)
-- `cli/release/synkrypt-windows-x64.zip` (contains `synkrypt.exe`)
+- `cli/release/denv-<os>-<arch>.tar.xz` (contains a single `denv` binary)
+- `cli/release/denv-windows-x64.zip` (contains `denv.exe`)
 - `cli/release/SHA256SUMS.txt`
 
 ## Git Hygiene

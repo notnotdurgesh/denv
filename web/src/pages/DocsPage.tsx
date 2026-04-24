@@ -145,7 +145,7 @@ const sections: DocSection[] = [
             "Create projects and nested environments from the dashboard.",
             "Use Access Presets to manage complex team permissions effortlessly.",
             "Secrets are AES-256 GCM encrypted at the edge; server routing is blind.",
-            "Inject variables instantly using `synkrypt run -- <command>`.",
+            "Inject variables instantly using `denv run -- <command>`.",
             "Cryptographically signed audit logs track every string access.",
             "Time-To-Live (TTL) expiration dates for temporary contractors.",
           ].map((item) => (
@@ -170,7 +170,7 @@ const sections: DocSection[] = [
         <Callout tone="success" title="Path A: Managed Cloud (SaaS)">
            The easiest way to start securely. Download the lightweight CLI using the one-line installer, then link your workspace to the cloud backend.
            <br/><br/>
-           <InlineCode>curl -fsSL https://synkrypt.abhilaksharora.com/install.sh | bash</InlineCode>
+           <InlineCode>curl -fsSL https://denv.durgeshwant.com/install.sh | bash</InlineCode>
         </Callout>
 
         <div className="mt-8 mb-4 border-b border-border/50 pb-2">
@@ -186,7 +186,7 @@ const sections: DocSection[] = [
             },
             {
               title: "Installation & Dependencies",
-              body: <CodeBlock label="bash">{`git clone https://github.com/abhilaksh-arora/synkrypt.git\ncd synkrypt\nbun install`}</CodeBlock>,
+              body: <CodeBlock label="bash">{`git clone https://github.com/durgeshwant/denv.git\ncd denv\nbun install`}</CodeBlock>,
             },
             {
               title: "Configuration",
@@ -211,7 +211,7 @@ const sections: DocSection[] = [
               title: "Global CLI Compilation",
               body: (
                 <>
-                  <p className="mb-2">Make the <InlineCode>synkrypt</InlineCode> command globally accessible across your operating system.</p>
+                  <p className="mb-2">Make the <InlineCode>denv</InlineCode> command globally accessible across your operating system.</p>
                   <CodeBlock label="bash">{`cd cli\nbun link`}</CodeBlock>
                 </>
               ),
@@ -286,22 +286,22 @@ const sections: DocSection[] = [
            The CLI is designed to be language agnostic. It wraps your native commands and acts as a localized proxy, resolving encryptions in memory and passing plaintext variables only to the child process's mapped memory space.
         </p>
         <CodeBlock label="General Shell Commands">{`# Authenticate your terminal session with the node
-synkrypt login
+denv login
 
-# Link your current directory to a DenV project (creates .synkrypt directory)
-synkrypt use <project-key>`}</CodeBlock>
+# Link your current directory to a DenV project (creates .denv directory)
+denv use <project-key>`}</CodeBlock>
 
         <CodeBlock label="Runtime Injection Examples">{`# Node.js Example
-synkrypt run --env dev -- node src/index.js
+denv run --env dev -- node src/index.js
 
 # Python Example
-synkrypt run --env prod -- python3 app.py
+denv run --env prod -- python3 app.py
 
 # Docker Compose Example
-synkrypt run --env dev -- docker-compose up`}</CodeBlock>
+denv run --env dev -- docker-compose up`}</CodeBlock>
 
         <Callout tone="success" title="Why We Avoid .env Files">
-          While <InlineCode>synkrypt pull --env dev</InlineCode> exists for legacy support, we highly suggest using <InlineCode>synkrypt run</InlineCode>. <br/><br/>
+          While <InlineCode>denv pull --env dev</InlineCode> exists for legacy support, we highly suggest using <InlineCode>denv run</InlineCode>. <br/><br/>
           Runtime injection ensures that sensitive secrets never touch your hard drive. If a developers laptop is stolen, there are no plaintext <InlineCode>.env</InlineCode> files to extract from the disk partition.
         </Callout>
       </>

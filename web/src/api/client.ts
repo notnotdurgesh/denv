@@ -1,6 +1,6 @@
 const BASE = import.meta.env.PROD 
   ? "/api" 
-  : (import.meta as any).env.VITE_SYNKRYPT_SERVER_URL || "http://localhost:2809";
+  : (import.meta as any).env.VITE_DENV_SERVER_URL || "http://localhost:2809";
 
 // Use cookie-based auth by default (more secure for browser)
 // Only use Authorization header for API-to-API calls or when cookies aren't available
@@ -69,6 +69,7 @@ export const api = {
   disableMfa: (body: any) => request("POST", "/auth/mfa/disable", body),
   logout: () => request("POST", "/auth/logout"),
   me: () => request("GET", "/auth/me"),
+  getPrivateKey: () => request("GET", "/auth/key"),
 
   // Users & Team Management - server returns all users (client-side pagination)
   listUsers: () => 

@@ -536,7 +536,7 @@ export const runSecrets = async (req: any, res: Response) => {
       const grant = grantsMap[row.id];
 
       // RESTRICTED ACCESS ENFORCEMENT:
-      // can_view=false secrets are strictly omitted from CLI injection (synkrypt run)
+      // can_view=false secrets are strictly omitted from CLI injection (denv run)
       // UNLESS the user has been explicitly granted an E2EE key for it.
       if (row.can_view === false && !grant) {
         // Fire-and-forget notification for attempted access to restricted secret

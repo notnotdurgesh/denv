@@ -34,7 +34,7 @@ case "${OS}" in
     MINGW*|MSYS*|CYGWIN*)
         echo -e "${RED}Error: This installer is for macOS/Linux.${NC}"
         echo -e "On Windows, run this in PowerShell instead:"
-        echo -e "${BLUE}  irm https://synkrypt.abhilaksharora.com/install.ps1 | iex${NC}"
+        echo -e "${BLUE}  irm https://denv.durgeshwant.com/install.ps1 | iex${NC}"
         exit 1
         ;;
     *)
@@ -56,8 +56,8 @@ case "${ARCH}" in
         ;;
 esac
 
-ARCHIVE_NAME="synkrypt-${OS_NAME}-${ARCH_NAME}.tar.xz"
-DOWNLOAD_URL="https://github.com/abhilaksh-arora/synkrypt/releases/latest/download/${ARCHIVE_NAME}"
+ARCHIVE_NAME="denv-${OS_NAME}-${ARCH_NAME}.tar.xz"
+DOWNLOAD_URL="https://github.com/durgeshwant/denv/releases/latest/download/${ARCHIVE_NAME}"
 
 # 2. Preparation
 TMP_DIR=$(mktemp -d)
@@ -68,15 +68,15 @@ echo -e "Downloading DenV for ${OS_NAME} (${ARCH_NAME})..."
 
 # 3. Download
 if command -v curl >/dev/null 2>&1; then
-    if ! curl -fL --progress-bar -o synkrypt.tar.xz "${DOWNLOAD_URL}"; then
+    if ! curl -fL --progress-bar -o denv.tar.xz "${DOWNLOAD_URL}"; then
         echo -e "${RED}Error: Download failed with curl. The binary might not be released yet.${NC}"
-        echo -e "Visit: https://github.com/abhilaksh-arora/synkrypt/releases"
+        echo -e "Visit: https://github.com/durgeshwant/denv/releases"
         exit 1
     fi
 elif command -v wget >/dev/null 2>&1; then
-    if ! wget -q --show-progress -O synkrypt.tar.xz "${DOWNLOAD_URL}"; then
+    if ! wget -q --show-progress -O denv.tar.xz "${DOWNLOAD_URL}"; then
         echo -e "${RED}Error: Download failed with wget. The binary might not be released yet.${NC}"
-        echo -e "Visit: https://github.com/abhilaksh-arora/synkrypt/releases"
+        echo -e "Visit: https://github.com/durgeshwant/denv/releases"
         exit 1
     fi
 else
@@ -85,17 +85,17 @@ else
 fi
 
 echo -e "Extracting DenV..."
-tar -xf synkrypt.tar.xz
-rm synkrypt.tar.xz
-chmod +x synkrypt
+tar -xf denv.tar.xz
+rm denv.tar.xz
+chmod +x denv
 
 # 4. Install
 echo -e "Installing to /usr/local/bin..."
 if [ -w /usr/local/bin ]; then
-    mv synkrypt /usr/local/bin/synkrypt
+    mv denv /usr/local/bin/denv
 else
     echo -e "${BLUE}Notice: Need sudo permissions to install to /usr/local/bin${NC}"
-    sudo mv synkrypt /usr/local/bin/synkrypt
+    sudo mv denv /usr/local/bin/denv
 fi
 
 # 5. Cleanup
@@ -103,4 +103,4 @@ cd - > /dev/null
 # TMP_DIR is automatically removed by the trap
 
 echo -e "\n${GREEN}DenV CLI installed successfully!${NC}"
-echo -e "Try it out by running: ${BLUE}synkrypt --help${NC}\n"
+echo -e "Try it out by running: ${BLUE}denv --help${NC}\n"
