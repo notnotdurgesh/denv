@@ -856,6 +856,7 @@ program
           }
 
           const decryptedSecrets: Record<string, string> = {};
+          const failedDecryptions: string[] = [];
           for (const [key, secret] of Object.entries(rawData.secrets)) {
             if (typeof secret === 'string') {
               decryptedSecrets[key] = secret;
@@ -867,12 +868,22 @@ program
                 if (aesKeyHex) {
                   decryptedSecrets[key] = decryptSymmetric(secret.encryptedValue, aesKeyHex);
                 } else {
-                  console.warn(` Warning: Skipping '${key}' — no decryptable key material.`);
+                  failedDecryptions.push(key);
                 }
               } catch (e: any) {
-                console.warn(` Warning: Failed to decrypt '${key}': ${e.message}`);
+                failedDecryptions.push(key);
               }
             }
+          }
+
+          // CRIT-04 FIX: Fail loudly on decryption failure rather than silently omitting secrets.
+          // Silent failures cause subtle runtime bugs that are extremely difficult to debug.
+          if (failedDecryptions.length > 0) {
+            console.error(` CRITICAL: Failed to decrypt ${failedDecryptions.length} secret(s): ${failedDecryptions.join(', ')}`);
+            console.error(` Aborting to prevent silent data loss. Either:`);
+            console.error(`  - Re-link the project's encryption keys with 'denv use <projectKey>'`);
+            console.error(`  - Verify your account has access to these secrets`);
+            process.exit(1);
           }
 
           secretsData = { secrets: decryptedSecrets };

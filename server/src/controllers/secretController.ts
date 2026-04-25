@@ -18,6 +18,22 @@ const VALID_ENVS = new Set(['dev', 'staging', 'prod']);
 const lastActiveUpdateCache = new Map<string, number>();
 const LAST_ACTIVE_DEBOUNCE_MS = 5 * 60 * 1000; // 5 minutes
 
+function isValidHex(str: string, expectedLength?: number): boolean {
+  if (typeof str !== 'string') return false;
+  if (!/^[a-f0-9]+$/i.test(str)) return false;
+  if (expectedLength && str.length !== expectedLength) return false;
+  return true;
+}
+
+function isValidCiphertextFormat(encryptedValue: any): boolean {
+  if (!encryptedValue || typeof encryptedValue !== 'object') return false;
+  const v = encryptedValue as Record<string, string>;
+  if (!isValidHex(v.iv, 24)) return false; // 12 bytes = 24 hex chars
+  if (!isValidHex(v.tag, 32)) return false; // 16 bytes = 32 hex chars
+  if (!v.content || typeof v.content !== 'string' || v.content.length < 32) return false; // minimum content size
+  return true;
+}
+
 // HARD-02 FIX: Validate metadata schema to prevent injection of malformed JSON
 // or unexpected structures that could cause downstream issues.
 function validateMetadata(metadata: any): boolean {
@@ -240,6 +256,24 @@ export const upsertSecret = async (req: any, res: Response) => {
   if (typeof key !== 'string' || key.length === 0 || key.length > 255) {
     return res.status(400).json({ error: 'key must be a non-empty string of at most 255 characters.' });
   }
+  if (!/^[A-Za-z0-9_.\-]+$/.test(key)) {
+    return res.status(400).json({ error: 'key may only contain alphanumeric characters, underscores, dashes, and dots.' });
+  }
+  // CRIT-03 FIX: Validate ciphertext format - must be valid AES-GCM structure
+  if (!isValidCiphertextFormat(encryptedValue)) {
+    return res.status(400).json({ error: 'invalid ciphertext format: encryptedValue must be { iv: hex(24), content: hex, tag: hex(32) }.' });
+  }
+  // HARD-02 FIX: Validate metadata schema
+  if (!validateMetadata(metadata)) {
+    return res.status(400).json({ error: 'metadata must be a JSON object with string keys and primitive values (max 2 levels deep).' });
+  }
+  if (!VALID_ENVS.has(environment)) {
+    return res.status(400).json({ error: `Invalid environment. Must be one of: ${[...VALID_ENVS].join(', ')}.` });
+  }
+  // Validate key format: 1-255 chars, only alphanumeric, underscore, dash, dot
+  if (typeof key !== 'string' || key.length === 0 || key.length > 255) {
+    return res.status(400).json({ error: 'key must be a non-empty string of at most 255 characters.' });
+  }
   if (!/^[A-Za-z0-9_.\.\-]+$/.test(key)) {
     return res.status(400).json({ error: 'key may only contain alphanumeric characters, underscores, dashes, and dots.' });
   }
@@ -320,7 +354,7 @@ export const upsertSecret = async (req: any, res: Response) => {
 
     await client.query('COMMIT');
 
-    logAudit(req.user.id, projectId, 'secret_write', { env: environment, type: type || 'env', personal: !!userId });
+    logAudit(req.user.id, projectId, 'secret_write', { env: environment, type: type || 'env', personal: !!userId }, { waitForWrite: true });
     await invalidateSecretCache(projectId, environment);
     logger.info({ userId: req.user.id, projectId, env: environment }, 'Secret upserted successfully');
 
@@ -374,7 +408,7 @@ export const updateSecretVisibility = async (req: any, res: Response) => {
     }
 
     const secret = result.rows[0];
-    logAudit(req.user.id, projectId, 'secret_visibility_change', { env: secret.environment, can_view });
+    logAudit(req.user.id, projectId, 'secret_visibility_change', { env: secret.environment, can_view }, { waitForWrite: true });
     await invalidateSecretCache(projectId, secret.environment);
     logger.info({ userId: req.user.id, secretId, can_view }, 'Secret visibility updated');
 
@@ -431,7 +465,7 @@ export const deleteSecret = async (req: any, res: Response) => {
     }
 
     const secret = result.rows[0];
-    logAudit(req.user.id, projectId, 'secret_delete', { env: secret.environment });
+    logAudit(req.user.id, projectId, 'secret_delete', { env: secret.environment }, { waitForWrite: true });
     await invalidateSecretCache(projectId, secret.environment);
     logger.info({ userId: req.user.id, secretId }, 'Secret deleted');
 
@@ -682,7 +716,7 @@ export const syncSecrets = async (req: any, res: Response) => {
       await invalidateSecretCache(projectId, [fromEnv, toEnv]);
       // MIN-NEW-05 FIX: rowCount is typed as number | null in pg >= 8; coalesce to 0.
       const syncedCount = secretSyncResult.rowCount ?? 0;
-      logAudit(req.user.id, projectId, 'secret_sync', { from: fromEnv, to: toEnv, count: syncedCount });
+      logAudit(req.user.id, projectId, 'secret_sync', { from: fromEnv, to: toEnv, count: syncedCount }, { waitForWrite: true });
       logger.info({ userId: req.user.id, projectId, from: fromEnv, to: toEnv, count: syncedCount }, 'Secrets synced across environments');
 
       res.json({ success: true, count: syncedCount });
@@ -703,8 +737,8 @@ export const bulkUpsertSecrets = async (req: any, res: Response) => {
   const { projectId } = req.params;
   const { environment, secrets, isPersonal } = req.body;
   // ZERO-TRUST-02 FIX: Cap the secrets array to prevent N×M DB query bombs.
-  // 500 secrets × ~50 grants each = 25,000 DB queries per request without this guard.
-  const MAX_BULK_SECRETS = 500;
+  // MED-01 FIX: Reduced from 500 to 100 secrets per request.
+  const MAX_BULK_SECRETS = 100;
   if (!environment || !secrets || !Array.isArray(secrets)) {
     return res.status(400).json({ error: 'Invalid payload: environment and secrets[] are required.' });
   }
@@ -730,25 +764,31 @@ export const bulkUpsertSecrets = async (req: any, res: Response) => {
         if (s.key.trim().length > 255) return false;
         // Reject keys with invalid characters (path traversal, etc.)
         if (!/^[A-Za-z0-9_.\-]+$/.test(s.key.trim())) return false;
-        return s.value !== undefined || s.encryptedValue !== undefined;
+        // CRIT-03 FIX: encryptedValue is REQUIRED - value is deprecated
+        if (s.encryptedValue === undefined) return false;
+        // CRIT-03 FIX: Must have valid ciphertext format
+        if (!isValidCiphertextFormat(s.encryptedValue)) return false;
+        return true;
       })
       .map((s: any) => {
-        let finalEncryptedValue = s.encryptedValue;
         return {
           key: s.key.trim(),
-          encryptedValue: finalEncryptedValue,
+          encryptedValue: s.encryptedValue,
           secretKeyGrants: s.secretKeyGrants || [],
           type: typeof s.type === 'string' && s.type.length ? s.type : 'env',
           metadata: s.metadata || {},
           can_view: s.can_view ?? true,
         };
-      })
-      .filter((s: any) => s.encryptedValue !== undefined);
+      });
 
     // HARD-02 FIX: Validate metadata schema for all secrets in bulk
     for (const secret of normalizedSecrets) {
       if (!validateMetadata(secret.metadata)) {
         return res.status(400).json({ error: `Invalid metadata for secret key "${secret.key}": must be a JSON object with string keys and primitive values (max 2 levels deep).` });
+      }
+      // CRIT-03 FIX: Validate ciphertext format for each secret in bulk
+      if (!isValidCiphertextFormat(secret.encryptedValue)) {
+        return res.status(400).json({ error: `Invalid ciphertext format for secret "${secret.key}": must be { iv: hex(24), content: hex, tag: hex(32) }.` });
       }
     }
 
@@ -823,7 +863,7 @@ export const bulkUpsertSecrets = async (req: any, res: Response) => {
 
     await client.query('COMMIT');
     await invalidateSecretCache(projectId, environment);
-    logAudit(req.user.id, projectId, 'secret_bulk_write', { count: processedCount, env: environment });
+    logAudit(req.user.id, projectId, 'secret_bulk_write', { count: processedCount, env: environment }, { waitForWrite: true });
     logger.info({ userId: req.user.id, projectId, env: environment, count: processedCount }, 'Bulk upsert completed');
 
     res.json({ success: true, count: processedCount });

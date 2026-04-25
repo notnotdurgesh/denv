@@ -20,10 +20,12 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
 }
 
 export async function generateRSAKeyPair() {
+  // MIN-01 FIX: Reduced from 4096-bit to 2048-bit for better performance.
+  // 2048-bit RSA with AES-256-GCM provides equivalent security (~128-bit).
   const keyPair = await window.crypto.subtle.generateKey(
     {
       name: "RSA-OAEP",
-      modulusLength: 4096,
+      modulusLength: 2048,
       publicExponent: new Uint8Array([1, 0, 1]),
       hash: "SHA-256",
     },

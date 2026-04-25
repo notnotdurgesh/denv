@@ -20,13 +20,25 @@ const redisClient = createClient({ url: REDIS_URL });
 let isConnecting = false;
 
 redisClient.on('error', (err) => {
-  logger.error({ err: err?.message || err }, 'Redis client error');
+  // MIN-02 FIX: More explicit error categorization - alert on connection failures
+  const errorMsg = err?.message || String(err);
+  if (errorMsg.includes('ECONNREFUSED') || errorMsg.includes('connect') || errorMsg.includes('ETIMEDOUT')) {
+    logger.error({ err: errorMsg }, 'Redis connection failure - sessions will fall back to database');
+  } else {
+    logger.error({ err: errorMsg }, 'Redis client error');
+  }
 });
 redisClient.on('connect', () => {
   logger.info({ url: redactUrl(REDIS_URL) }, 'Redis client connecting');
 });
 redisClient.on('ready', () => {
   logger.info('Redis client ready');
+});
+redisClient.on('reconnecting', () => {
+  logger.info('Redis client reconnecting...');
+});
+redisClient.on('end', () => {
+  logger.warn('Redis client connection ended');
 });
 
 export async function connectRedis() {

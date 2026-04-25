@@ -119,9 +119,10 @@ const apiLimiter = rateLimit({
 // HARD-03 FIX: Stricter rate limiter for secret pull/run endpoints to prevent
 // bulk data exfiltration. These endpoints return all accessible secrets in one
 // response, so they need tighter limits than the general API.
+// MED-02 FIX: Reduced from 30 to 10 requests per minute.
 const secretPullLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
-  max: 30, // 30 requests per minute (vs 300 for general API)
+  max: 10, // 10 requests per minute (vs 300 for general API)
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many secret pull requests. Please slow down.' },

@@ -1,10 +1,12 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
+import crypto from "crypto";
 
 export const GLOBAL_CONFIG_DIR = path.join(os.homedir(), ".denv");
 const SESSION_FILE = path.join(GLOBAL_CONFIG_DIR, "session.json");
 const IDENTITY_FILE = path.join(GLOBAL_CONFIG_DIR, "identity.json");
+const ENCRYPTION_KEY_FILE = path.join(GLOBAL_CONFIG_DIR, "encryption-key.json");
 const LOCAL_CONFIG_DIR = ".denv";
 const PROJECT_CONFIG = path.join(LOCAL_CONFIG_DIR, "config.json");
 
@@ -56,6 +58,55 @@ function writeSecureFile(filePath: string, content: string) {
   setSecureMode(filePath);
 }
 
+function getLocalEncryptionKey(): Buffer {
+  const envKey = process.env.DENV_IDENTITY_ENCRYPTION_KEY;
+  if (envKey && envKey.length >= 32) {
+    return crypto.pbkdf2Sync(envKey, "denv-local-identity-v1", 100000, 32, "sha256");
+  }
+
+  if (fs.existsSync(ENCRYPTION_KEY_FILE)) {
+    try {
+      const keyData = JSON.parse(fs.readFileSync(ENCRYPTION_KEY_FILE, "utf8"));
+      const keyBuffer = Buffer.from(keyData.key, "hex");
+      if (keyBuffer.length === 32) {
+        return keyBuffer;
+      }
+    } catch {
+      // Corrupted key file, regenerate
+    }
+  }
+
+  const newKey = crypto.randomBytes(32);
+  const keyData = { key: newKey.toString("hex"), createdAt: Date.now() };
+  writeSecureFile(ENCRYPTION_KEY_FILE, JSON.stringify(keyData));
+  setSecureMode(ENCRYPTION_KEY_FILE);
+  return newKey;
+}
+
+function encryptWithLocalKey(plaintext: string): string {
+  const key = getLocalEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return JSON.stringify({
+    iv: iv.toString("hex"),
+    content: encrypted.toString("hex"),
+    tag: tag.toString("hex"),
+  });
+}
+
+function decryptWithLocalKey(encryptedJson: string): string {
+  const key = getLocalEncryptionKey();
+  const data = JSON.parse(encryptedJson);
+  const iv = Buffer.from(data.iv, "hex");
+  const content = Buffer.from(data.content, "hex");
+  const tag = Buffer.from(data.tag, "hex");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(content), decipher.final()]).toString("utf8");
+}
+
 export function saveSession(token: string) {
   ensureDirs();
   writeSecureFile(SESSION_FILE, JSON.stringify({ token }, null, 2));
@@ -81,12 +132,27 @@ export function getIdentity() {
 
   if (!fs.existsSync(IDENTITY_FILE)) return null;
   setSecureMode(IDENTITY_FILE);
-  return JSON.parse(fs.readFileSync(IDENTITY_FILE, "utf8"));
+  const raw = fs.readFileSync(IDENTITY_FILE, "utf8");
+  const parsed = JSON.parse(raw);
+
+  if (parsed.encrypted && parsed.encrypted === true) {
+    try {
+      const decrypted = decryptWithLocalKey(parsed.data);
+      return JSON.parse(decrypted);
+    } catch (e: any) {
+      throw new Error(`Failed to decrypt identity file: ${e.message}. Try logging in again.`);
+    }
+  }
+
+  return parsed;
 }
 
 export function saveIdentity(identity: { privateKey: string; publicKey?: string }) {
   ensureDirs();
-  writeSecureFile(IDENTITY_FILE, JSON.stringify(identity, null, 2));
+  const plaintext = JSON.stringify(identity);
+  const encrypted = encryptWithLocalKey(plaintext);
+  const wrapper = { encrypted: true, data: encrypted };
+  writeSecureFile(IDENTITY_FILE, JSON.stringify(wrapper, null, 2));
 }
 
 export function getUsablePrivateKey() {
