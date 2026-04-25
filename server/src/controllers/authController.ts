@@ -32,7 +32,7 @@ function cookieOptions(maxAge?: number) {
 // POST /auth/register
 // Open only when no users exist (first admin) OR when called by an admin via invite flow
 export const register = async (req: Request, res: Response) => {
-  const { email, name, password, publicKey, encryptedPrivateKey } = req.body;
+  const { email, name, password, publicKey, encryptedPrivateKey, inviteToken } = req.body;
   if (!email || !name || !password || !publicKey || !encryptedPrivateKey) {
     return res.status(400).json({ error: 'email, name, password, publicKey, and encryptedPrivateKey are required.' });
   }
@@ -77,8 +77,39 @@ export const register = async (req: Request, res: Response) => {
       logger.info({ userId: user.id }, 'First admin registered successfully');
       capture(user.id, 'user_registered', { is_admin: isAdmin });
 
+      // Check for pending invitation if token provided
+      let pendingInvitation = null;
+      if (inviteToken) {
+        try {
+          const inviteResult = await query(
+            `SELECT i.id, i.org_id, i.role, i.expires_at, o.name as org_name
+             FROM invitations i
+             JOIN organizations o ON i.org_id = o.id
+             WHERE i.token = $1 AND i.invited_email = $2 AND i.status = 'pending' AND i.expires_at > now()`,
+            [inviteToken, email]
+          );
+
+          if (inviteResult.rows.length > 0) {
+            const invitation = inviteResult.rows[0];
+            pendingInvitation = {
+              id: invitation.id,
+              orgId: invitation.org_id,
+              orgName: invitation.org_name,
+              role: invitation.role,
+              token: inviteToken,
+            };
+            logger.info({ userId: user.id, orgId: invitation.org_id }, 'Pending invitation found for new user');
+          }
+        } catch (inviteErr: any) {
+          logger.warn({ err: inviteErr.message }, 'Failed to check pending invitation');
+        }
+      }
+
       res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
-      res.json({ user: { ...user, mfaEnabled: false, isNewUser: true } });
+      res.json({ 
+        user: { ...user, mfaEnabled: false, isNewUser: true },
+        pendingInvitation
+      });
     } finally {
       // Always release the advisory lock
       await query('SELECT pg_advisory_unlock(12345)');

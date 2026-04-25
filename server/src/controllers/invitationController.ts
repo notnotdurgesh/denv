@@ -24,14 +24,12 @@ export async function sendInvitation(req: Request, res: Response) {
     const userId = (req as any).user.id;
     const userName = (req as any).user.name;
 
-    // Validate input
     if (!email || !orgId || !orgName) {
       return res.status(400).json({
         error: 'Missing required fields: email, orgId, orgName',
       });
     }
 
-    // Validate email format
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
       return res.status(400).json({
@@ -39,21 +37,15 @@ export async function sendInvitation(req: Request, res: Response) {
       });
     }
 
-    // Check if user exists on platform
     const userExists = await checkUserExists(email);
-
-    // Generate unique token
     const token = randomBytes(32).toString('hex');
 
-    // Calculate expiration (7 days from now)
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 7);
 
-    // Generate invite URL with token
     const inviteUrl = `${process.env.CORS_ORIGIN || 'http://localhost:5173'}/invite?token=${token}`;
 
     if (userExists) {
-      // Create invitation record with message
       const inviteResult = await query(
         `INSERT INTO invitations (org_id, invited_by, invited_email, role, message, token, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -62,8 +54,6 @@ export async function sendInvitation(req: Request, res: Response) {
       );
 
       const invitationId = inviteResult.rows[0].id;
-
-      // User exists - send invitation email with message
       const template = getTeamInvitationTemplate(userName, orgName, inviteUrl, message);
       const result = await sendEmail(
         userId,
@@ -90,23 +80,31 @@ export async function sendInvitation(req: Request, res: Response) {
         });
       }
     } else {
-      // User doesn't exist - send sign-up invitation email with message
-      const signUpUrl = `${process.env.CORS_ORIGIN || 'http://localhost:5173'}/register`;
+      const inviteResult = await query(
+        `INSERT INTO invitations (org_id, invited_by, invited_email, role, message, token, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id`,
+        [orgId, userId, email, role, message, token, expiresAt]
+      );
+
+      const invitationId = inviteResult.rows[0].id;
+      const signUpUrl = `${process.env.CORS_ORIGIN || 'http://localhost:5173'}/register?invite_token=${token}`;
       const template = getSignUpInvitationTemplate(userName, orgName, signUpUrl, message);
       const result = await sendEmail(
         userId,
         email,
         'signup_invitation',
         template,
-        { orgId, orgName, inviterId: userId }
+        { orgId, orgName, inviterId: userId, invitationId }
       );
 
       if (result.success) {
-        logger.info({ inviterId: userId, toEmail: email, orgId }, 'Sign-up invitation sent');
+        logger.info({ inviterId: userId, toEmail: email, orgId, invitationId }, 'Sign-up invitation sent');
         return res.json({
           success: true,
-          message: 'Sign-up invitation sent successfully',
+          message: 'Invitation sent successfully',
           userExists: false,
+          invitationId,
           logId: result.logId,
         });
       } else {
@@ -233,7 +231,6 @@ export async function acceptInvitation(req: Request, res: Response) {
       });
     }
 
-    // Find and validate invitation
     const inviteResult = await query(
       `SELECT i.id, i.org_id, i.role, i.expires_at, o.name as org_name
        FROM invitations i
@@ -251,7 +248,6 @@ export async function acceptInvitation(req: Request, res: Response) {
 
     const invitation = inviteResult.rows[0];
 
-    // Add user to organization
     await query(
       `INSERT INTO organization_members (org_id, user_id, role)
        VALUES ($1, $2, $3)
@@ -259,7 +255,6 @@ export async function acceptInvitation(req: Request, res: Response) {
       [invitation.org_id, userId, invitation.role]
     );
 
-    // Update invitation status
     await query(
       `UPDATE invitations SET status = 'accepted', accepted_at = now() WHERE id = $1`,
       [invitation.id]
@@ -284,6 +279,69 @@ export async function acceptInvitation(req: Request, res: Response) {
 }
 
 /**
+ * Accept invitation by token (for new users after registration)
+ * POST /invitations/accept-by-token
+ */
+export async function acceptInvitationByToken(req: Request, res: Response) {
+  try {
+    const { token } = req.body;
+    const userId = (req as any).user.id;
+    const userEmail = (req as any).user.email;
+
+    if (!token) {
+      return res.status(400).json({
+        error: 'Token is required',
+      });
+    }
+
+    const inviteResult = await query(
+      `SELECT i.id, i.org_id, i.role, i.expires_at, o.name as org_name
+       FROM invitations i
+       JOIN organizations o ON i.org_id = o.id
+       WHERE i.token = $1 AND i.invited_email = $2 AND i.status = 'pending' AND i.expires_at > now()
+       FOR UPDATE`,
+      [token, userEmail]
+    );
+
+    if (inviteResult.rows.length === 0) {
+      return res.status(404).json({
+        error: 'Invalid or expired invitation',
+      });
+    }
+
+    const invitation = inviteResult.rows[0];
+
+    await query(
+      `INSERT INTO organization_members (org_id, user_id, role)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+      [invitation.org_id, userId, invitation.role]
+    );
+
+    await query(
+      `UPDATE invitations SET status = 'accepted', accepted_at = now() WHERE id = $1`,
+      [invitation.id]
+    );
+
+    logger.info({ userId, invitationId: invitation.id, orgId: invitation.org_id }, 'Invitation accepted by token');
+
+    return res.json({
+      success: true,
+      message: 'Invitation accepted successfully',
+      orgId: invitation.org_id,
+      orgName: invitation.org_name,
+      role: invitation.role,
+    });
+  } catch (error: any) {
+    logger.error({ error: error.message }, 'Error in acceptInvitationByToken');
+    return res.status(500).json({
+      error: 'Internal server error',
+      details: error.message,
+    });
+  }
+}
+
+/**
  * Decline invitation
  * POST /invitations/decline
  */
@@ -299,7 +357,6 @@ export async function declineInvitation(req: Request, res: Response) {
       });
     }
 
-    // Find and validate invitation
     const inviteResult = await query(
       `SELECT i.id, i.org_id
        FROM invitations i
@@ -315,7 +372,6 @@ export async function declineInvitation(req: Request, res: Response) {
 
     const invitation = inviteResult.rows[0];
 
-    // Update invitation status
     await query(
       `UPDATE invitations SET status = 'declined', declined_at = now() WHERE id = $1`,
       [invitation.id]

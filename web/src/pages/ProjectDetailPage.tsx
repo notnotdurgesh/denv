@@ -1226,11 +1226,11 @@ export default function ProjectDetailPage() {
                 <Input id="s-val" type="password" className="h-9 rounded-lg bg-muted/30 border-border px-4 focus:bg-background font-mono text-sm" value={newSecret.value} onChange={e => setNewSecret(p => ({ ...p, value: e.target.value }))} required />
               </div>
               <div className="grid grid-cols-1 gap-2.5">
-                 <div className="flex items-center justify-between p-4 rounded-xl bg-muted/20 border border-border" onClick={() => setNewSecret(p => ({ ...p, can_view: !p.can_view }))}>
+                 <div className="flex items-center justify-between p-4 rounded-xl bg-muted/20 border border-border">
                     <Label className="text-sm font-bold tracking-tight">Show in Browser</Label>
                     <Switch checked={newSecret.can_view} onCheckedChange={(val) => setNewSecret(p => ({ ...p, can_view: val }))} />
                  </div>
-                 <div className="flex items-center justify-between p-4 rounded-xl bg-amber-500/5 border border-amber-500/20" onClick={() => setNewSecret(p => ({ ...p, isPersonal: !p.isPersonal }))}>
+                 <div className="flex items-center justify-between p-4 rounded-xl bg-amber-500/5 border border-amber-500/20">
                     <Label className="text-sm font-bold tracking-tight text-amber-600">Personal Only</Label>
                     <Switch checked={newSecret.isPersonal} onCheckedChange={(val) => setNewSecret(p => ({ ...p, isPersonal: val }))} />
                  </div>
@@ -1273,7 +1273,7 @@ export default function ProjectDetailPage() {
                   <Input id="edit-s-val" type="password" placeholder="Leave blank to keep current value" className="h-9 rounded-lg bg-muted/30 border-border px-4 focus:bg-background font-mono text-sm" value={editingSecret.value} onChange={e => setEditingSecret((p: any) => ({ ...p, value: e.target.value }))} />
                 </div>
                 <div className="grid grid-cols-1 gap-2.5">
-                  <div className="flex items-center justify-between p-4 rounded-xl bg-muted/20 border border-border" onClick={() => setEditingSecret((p: any) => ({ ...p, can_view: !p.can_view }))}>
+                  <div className="flex items-center justify-between p-4 rounded-xl bg-muted/20 border border-border">
                       <Label className="text-sm font-bold tracking-tight">Show in Browser</Label>
                       <Switch checked={editingSecret.can_view} onCheckedChange={(val) => setEditingSecret((p: any) => ({ ...p, can_view: val }))} />
                   </div>

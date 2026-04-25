@@ -13,8 +13,18 @@ export interface User {
   privateKey?: CryptoKey;
 }
 
+export interface PendingInvitation {
+  id: string;
+  orgId: string;
+  orgName: string;
+  role: string;
+  token: string;
+}
+
 interface AuthCtx {
   user: User | null;
+  pendingInvitation: PendingInvitation | null;
+  setPendingInvitation: (invite: PendingInvitation | null) => void;
   loading: boolean;
   login: (user: User) => Promise<void>;
   logout: () => Promise<void>;
@@ -31,7 +41,12 @@ const Ctx = createContext<AuthCtx>(null!);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [pendingInvitation, setPendingInvitationState] = useState<PendingInvitation | null>(null);
   const [loading, setLoading] = useState(true);
+
+  const setPendingInvitation = useCallback((invite: PendingInvitation | null) => {
+    setPendingInvitationState(invite);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -89,6 +104,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={{ 
       user, 
+      pendingInvitation,
+      setPendingInvitation,
       loading, 
       login, 
       logout, 

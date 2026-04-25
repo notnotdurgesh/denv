@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { useAuth } from "../context/AuthContext";
+import { useAuth, type PendingInvitation } from "../context/AuthContext";
 import { useOrg } from "../context/OrgContext";
 import { api } from "../api/client";
 import { useToast } from "@/hooks/use-toast";
@@ -21,6 +21,8 @@ import {
   ChevronLeft,
   X,
   Loader2,
+  UserPlus,
+  ArrowBigDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,10 +31,10 @@ import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 
-type OnboardingStep = "welcome" | "create-org" | "create-project" | "invite-team" | "add-secret" | "complete";
+type OnboardingStep = "welcome" | "create-org" | "invite-robot" | "create-project" | "invite-team" | "add-secret" | "complete";
 
 export default function OnboardingPage() {
-  const { user, refresh } = useAuth();
+  const { user, refresh, pendingInvitation, setPendingInvitation } = useAuth();
   const { orgs, refreshOrgs } = useOrg();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -77,6 +79,7 @@ export default function OnboardingPage() {
 
   const steps: { key: OnboardingStep; title: string; icon: any }[] = [
     { key: "welcome", title: "Welcome", icon: Sparkles },
+    { key: "invite-robot", title: "Join Team", icon: UserPlus },
     { key: "create-org", title: "Create Team", icon: Building2 },
     { key: "create-project", title: "Create Project", icon: LayoutGrid },
     { key: "invite-team", title: "Invite Team", icon: Users },
@@ -89,6 +92,14 @@ export default function OnboardingPage() {
 
   const handleNext = async () => {
     if (currentStep === "welcome") {
+      // Check if there's a pending invitation
+      if (pendingInvitation) {
+        setCurrentStep("invite-robot");
+      } else {
+        setCurrentStep("create-org");
+      }
+    } else if (currentStep === "invite-robot") {
+      await handleAcceptInvitation();
       setCurrentStep("create-org");
     } else if (currentStep === "create-org") {
       await handleCreateOrg();
@@ -102,15 +113,39 @@ export default function OnboardingPage() {
   };
 
   const handleBack = () => {
-    if (currentStep === "create-org") setCurrentStep("welcome");
+    if (currentStep === "invite-robot") setCurrentStep("welcome");
+    else if (currentStep === "create-org") {
+      if (pendingInvitation) setCurrentStep("invite-robot");
+      else setCurrentStep("welcome");
+    }
     else if (currentStep === "create-project") setCurrentStep("create-org");
     else if (currentStep === "invite-team") setCurrentStep("create-project");
     else if (currentStep === "add-secret") setCurrentStep("invite-team");
   };
 
   const handleSkip = () => {
-    if (currentStep === "invite-team") setCurrentStep("add-secret");
+    if (currentStep === "invite-robot") {
+      // Skip accepting invitation, go to create org
+      setPendingInvitation(null);
+      setCurrentStep("create-org");
+    } else if (currentStep === "invite-team") setCurrentStep("add-secret");
     else if (currentStep === "add-secret") setCurrentStep("complete");
+  };
+
+  const handleAcceptInvitation = async () => {
+    if (!pendingInvitation) return;
+    
+    setLoading(true);
+    try {
+      await api.acceptInvitationByToken({ token: pendingInvitation.token });
+      toast({ title: "Success", description: `You're now a member of ${pendingInvitation.orgName}!` });
+      await refreshOrgs();
+      setPendingInvitation(null);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleCreateOrg = async () => {
@@ -408,6 +443,60 @@ export default function OnboardingPage() {
               >
                 {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : "Continue"}
                 <ChevronRight className="ml-2 w-4 h-4" />
+              </Button>
+            </div>
+          </motion.div>
+        );
+
+      case "invite-robot":
+        return (
+          <motion.div
+            key="invite-robot"
+            variants={stepVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            className="space-y-8 max-w-lg mx-auto"
+          >
+            <div className="text-center space-y-3">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
+                <UserPlus className="w-8 h-8" />
+              </div>
+              <h2 className="text-3xl font-bold tracking-tight">Join a Team</h2>
+              <p className="text-muted-foreground">
+                You've been invited to join <span className="text-primary font-bold">{pendingInvitation?.orgName}</span>. Accept the invitation to collaborate with your team.
+              </p>
+            </div>
+
+            <div className="space-y-4">
+              <Card className="p-4 rounded-xl bg-muted/5 border border-primary/30">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-primary/20 flex items-center justify-center">
+                    <UserPlus className="w-5 h-5 text-primary" />
+                  </div>
+                  <div className="flex-1">
+                    <div className="font-bold">{pendingInvitation?.orgName}</div>
+                    <div className="text-sm text-muted-foreground">Role: {pendingInvitation?.role}</div>
+                  </div>
+                </div>
+              </Card>
+            </div>
+
+            <div className="flex gap-3">
+              <Button
+                variant="outline"
+                onClick={handleSkip}
+                className="flex-1 h-12 rounded-xl font-bold"
+              >
+                Skip for Now
+              </Button>
+              <Button
+                onClick={handleNext}
+                disabled={loading}
+                className="flex-1 h-12 rounded-xl font-bold"
+              >
+                {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : "Accept & Continue"}
+                <ArrowRight className="ml-2 w-4 h-4" />
               </Button>
             </div>
           </motion.div>

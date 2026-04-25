@@ -12,6 +12,7 @@ import {
   getInvitationHistory,
   getPendingInvitations,
   acceptInvitation,
+  acceptInvitationByToken,
   declineInvitation,
 } from '../controllers/invitationController';
 
@@ -49,6 +50,12 @@ router.get('/pending', getPendingInvitations);
  * Accept an invitation
  */
 router.post('/accept', acceptInvitation);
+
+/**
+ * POST /invitations/accept-by-token
+ * Accept an invitation by token (for new users after registration)
+ */
+router.post('/accept-by-token', acceptInvitationByToken);
 
 /**
  * POST /invitations/decline

@@ -28,8 +28,8 @@ function isValidHex(str: string, expectedLength?: number): boolean {
 function isValidCiphertextFormat(encryptedValue: any): boolean {
   if (!encryptedValue || typeof encryptedValue !== 'object') return false;
   const v = encryptedValue as Record<string, string>;
-  if (!isValidHex(v.iv, 24)) return false; // 12 bytes = 24 hex chars
-  if (!isValidHex(v.tag, 32)) return false; // 16 bytes = 32 hex chars
+  if (!isValidHex(v.iv as string, 24)) return false; // 12 bytes = 24 hex chars
+  if (!isValidHex(v.tag as string, 32)) return false; // 16 bytes = 32 hex chars
   if (!v.content || typeof v.content !== 'string' || v.content.length < 32) return false; // minimum content size
   return true;
 }

@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api/client";
 import { motion } from "framer-motion";
@@ -21,8 +21,9 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { LockKeyhole, Loader2, ArrowRight, Eye, EyeOff } from "lucide-react";
 
 export default function LoginPage() {
-  const { login, user } = useAuth();
+  const { login, user, setPendingInvitation } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [isSetup, setIsSetup] = useState(false);
   const [publicRegEnabled, setPublicRegEnabled] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
@@ -31,6 +32,7 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [initLoading, setInitLoading] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
+  const inviteToken = searchParams.get("invite_token");
   
   // MFA state
   const [mfaRequired, setMfaRequired] = useState(false);
@@ -72,13 +74,18 @@ export default function LoginPage() {
         const encryptedPrivateKeyData = await encryptSymmetric(privateKeyPem, wrapKey);
         const encryptedPrivateKeyStr = JSON.stringify({ ...encryptedPrivateKeyData, salt: saltHex });
 
-        await api.register({
+        const registerResponse = await api.register({
           email: form.email,
           name: form.name,
           password: form.password,
           publicKey: publicKeyPem,
-          encryptedPrivateKey: encryptedPrivateKeyStr
+          encryptedPrivateKey: encryptedPrivateKeyStr,
+          inviteToken
         });
+        
+        if (registerResponse.pendingInvitation) {
+          setPendingInvitation(registerResponse.pendingInvitation);
+        }
         
         const loginData = await api.login({ email: form.email, password: form.password });
         const cryptoKey = await importPrivateKey(privateKeyPem, false);

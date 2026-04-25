@@ -159,6 +159,8 @@ export const api = {
     request("GET", "/invitations/pending"),
   acceptInvitation: (body: { token: string }) =>
     request("POST", "/invitations/accept", body),
+  acceptInvitationByToken: (body: { token: string }) =>
+    request("POST", "/invitations/accept-by-token", body),
   declineInvitation: (body: { token: string }) =>
     request("POST", "/invitations/decline", body),
 
