@@ -54,9 +54,96 @@ const migrations: Migration[] = [
       logger.warn('Migration 2: Cannot rollback - webhooks table is part of schema');
     },
   },
+  {
+    version: 3,
+    name: 'add_is_new_user_field',
+    up: async () => {
+      await query(`
+        ALTER TABLE users 
+        ADD COLUMN IF NOT EXISTS is_new_user BOOLEAN NOT NULL DEFAULT TRUE
+      `);
+      logger.info('Migration 3: Added is_new_user field to users table');
+    },
+    down: async () => {
+      await query(`ALTER TABLE users DROP COLUMN IF EXISTS is_new_user`);
+      logger.info('Migration 3: Dropped is_new_user field from users table');
+    },
+  },
+  {
+    version: 4,
+    name: 'add_email_logs_table',
+    up: async () => {
+      await query(`
+        CREATE TABLE IF NOT EXISTS email_logs (
+          id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          sent_by     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          to_email    TEXT NOT NULL,
+          subject     TEXT NOT NULL,
+          template    TEXT NOT NULL,
+          status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed', 'rate_limited')),
+          error_message TEXT,
+          metadata    JSONB DEFAULT '{}',
+          created_at  TIMESTAMPTZ DEFAULT now(),
+          sent_at     TIMESTAMPTZ
+        )
+      `);
+      await query(`CREATE INDEX IF NOT EXISTS idx_email_logs_sent_by ON email_logs (sent_by)`);
+      await query(`CREATE INDEX IF NOT EXISTS idx_email_logs_to_email ON email_logs (to_email)`);
+      await query(`CREATE INDEX IF NOT EXISTS idx_email_logs_created_at ON email_logs (created_at)`);
+      logger.info('Migration 4: Added email_logs table and indexes');
+    },
+    down: async () => {
+      await query(`DROP TABLE IF EXISTS email_logs CASCADE`);
+      logger.info('Migration 4: Dropped email_logs table');
+    },
+  },
+  {
+    version: 5,
+    name: 'add_invitations_table',
+    up: async () => {
+      await query(`
+        CREATE TABLE IF NOT EXISTS invitations (
+          id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          org_id      UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          invited_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          invited_email TEXT NOT NULL,
+          role        TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin', 'owner')),
+          status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'expired')),
+          token       TEXT NOT NULL UNIQUE,
+          expires_at  TIMESTAMPTZ NOT NULL,
+          accepted_at TIMESTAMPTZ,
+          declined_at TIMESTAMPTZ,
+          created_at  TIMESTAMPTZ DEFAULT now()
+        )
+      `);
+      await query(`CREATE INDEX IF NOT EXISTS idx_invitations_org_id ON invitations (org_id)`);
+      await query(`CREATE INDEX IF NOT EXISTS idx_invitations_invited_by ON invitations (invited_by)`);
+      await query(`CREATE INDEX IF NOT EXISTS idx_invitations_invited_email ON invitations (invited_email)`);
+      await query(`CREATE INDEX IF NOT EXISTS idx_invitations_status ON invitations (status)`);
+      await query(`CREATE INDEX IF NOT EXISTS idx_invitations_token ON invitations (token)`);
+      await query(`CREATE INDEX IF NOT EXISTS idx_invitations_expires_at ON invitations (expires_at)`);
+      logger.info('Migration 5: Added invitations table and indexes');
+    },
+    down: async () => {
+      await query(`DROP TABLE IF EXISTS invitations CASCADE`);
+      logger.info('Migration 5: Dropped invitations table');
+    },
+  },
+  {
+    version: 6,
+    name: 'add_message_to_invitations',
+    up: async () => {
+      await query(`ALTER TABLE invitations ADD COLUMN IF NOT EXISTS message TEXT`);
+      logger.info('Migration 6: Added message column to invitations table');
+    },
+    down: async () => {
+      await query(`ALTER TABLE invitations DROP COLUMN IF EXISTS message`);
+      logger.info('Migration 6: Dropped message column from invitations table');
+    },
+  },
   // Add new migrations here with incrementing version numbers
   // {
-  //   version: 3,
+  //   version: 7,
   //   name: 'add_new_feature',
   //   up: async () => { /* implementation */ },
   //   down: async () => { /* rollback */ },

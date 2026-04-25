@@ -1,0 +1,91 @@
+/**
+ * Rate Limiting Middleware for Email Sending
+ * Prevents abuse by limiting email sending frequency per user
+ */
+
+import rateLimit from 'express-rate-limit';
+import { query } from '../db/db';
+import logger from '../utils/logger';
+
+/**
+ * In-memory rate limiter for email sending
+ * Limits: 10 emails per hour per user
+ */
+export const emailRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 10, // 10 emails per hour
+  message: {
+    error: 'Too many email requests. Please try again later.',
+    code: 'RATE_LIMIT_EXCEEDED',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    logger.warn({ ip: req.ip, userId: (req as any).user?.id }, 'Email rate limit exceeded');
+    res.status(429).json({
+      error: 'Too many email requests. Please try again later.',
+      code: 'RATE_LIMIT_EXCEEDED',
+    });
+  },
+});
+
+/**
+ * Database-backed rate limiter check
+ * Checks email_logs table for recent sends
+ */
+export async function checkEmailRateLimit(userId: string): Promise<{ allowed: boolean; remaining: number; resetAt: Date | null }> {
+  const timeWindowMinutes = 60;
+  const maxEmails = 10;
+
+  const result = await query(
+    `SELECT COUNT(*) as count, MAX(created_at) as last_sent
+     FROM email_logs
+     WHERE sent_by = $1
+     AND created_at > now() - interval '${timeWindowMinutes} minutes'
+     AND status IN ('sent', 'pending')`,
+    [userId]
+  );
+
+  const count = parseInt(result.rows[0].count);
+  const remaining = Math.max(0, maxEmails - count);
+  const allowed = count < maxEmails;
+
+  // Calculate reset time (end of current window)
+  const resetAt = new Date();
+  resetAt.setMinutes(resetAt.getMinutes() + timeWindowMinutes);
+
+  if (!allowed) {
+    logger.warn({ userId, count, maxEmails }, 'Email rate limit exceeded (database check)');
+  }
+
+  return { allowed, remaining, resetAt };
+}
+
+/**
+ * Middleware that combines in-memory and database rate limiting
+ */
+export async function emailRateLimitMiddleware(req: any, res: any, next: any) {
+  const userId = req.user?.id;
+
+  if (!userId) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const { allowed, remaining, resetAt } = await checkEmailRateLimit(userId);
+
+  if (!allowed) {
+    return res.status(429).json({
+      error: 'Too many email requests. Please try again later.',
+      code: 'RATE_LIMIT_EXCEEDED',
+      remaining,
+      resetAt,
+    });
+  }
+
+  // Add rate limit info to response headers
+  res.setHeader('X-RateLimit-Limit', '10');
+  res.setHeader('X-RateLimit-Remaining', remaining.toString());
+  res.setHeader('X-RateLimit-Reset', resetAt?.getTime().toString() || '');
+
+  next();
+}

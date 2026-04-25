@@ -22,12 +22,13 @@ services:
     image: redis:7-alpine
     container_name: denv-redis
     restart: always
+    command: redis-server --requirepass REDACTED_REDIS_PASSWORD
     ports:
       - "6379:6379"
     volumes:
       - denv_redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "-a", "REDACTED_REDIS_PASSWORD", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -44,14 +45,19 @@ services:
     environment:
       PORT: 2809
       DATABASE_URL: postgresql://${DB_USER:-denv}:${DB_PASSWORD:-REDACTED_DB_PASSWORD}@denv-db:5432/${DB_NAME:-denv}
-      SESSION_REDIS_URL: redis://denv-redis:6379
+      SESSION_REDIS_URL: redis://:REDACTED_REDIS_PASSWORD@denv-redis:6379
       SERVER_SECRET: ${SERVER_SECRET:-REDACTED_SERVER_SECRET}
-      DENV_SERVER_KEY: ${DENV_SERVER_KEY:-2d97a112691cd9165d68b5b54f7e6be05adb93c31c088bb228e1218d0c332882}
-      CORS_ORIGIN: http://localhost:8080
+      DENV_SERVER_KEY: ${DENV_SERVER_KEY:-REDACTED_SERVER_KEY}
+      CORS_ORIGIN: http://localhost:5173
       NODE_ENV: production
       COOKIE_SECURE: false
       PUBLIC_REGISTRATION_ENABLED: true
       LOG_LEVEL: debug
+      SMTP_HOST: smtp.gmail.com
+      SMTP_PORT: 587
+      SMTP_USER: durgeshwantreddy@gmail.com
+      SMTP_PASS: REDACTED_SMTP_PASSWORD
+      SMTP_FROM: durgeshwantreddy@gmail.com
     depends_on:
       - denv-db
       - denv-redis

@@ -85,7 +85,7 @@ export default function AuditLogsPage() {
   // Reset to page 1 when filters change
   useEffect(() => {
     reset();
-  }, [filters.projectId, filters.userId, filters.action]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [filters.projectId, filters.userId, filters.action]);  
 
   useEffect(() => {
     loadLogs();

@@ -34,6 +34,7 @@ import {
   updateSecretPermissionsCommand,
   pullSecretsCommand,
   migrateLegacySecretsCommand,
+  previewSecretsCommand,
 } from "./src/commands/secret";
 import {
   createProjectCommand,
@@ -1067,6 +1068,14 @@ secretCommand
   .option("--all", "Migrate all environments")
   .action((options) => {
     migrateLegacySecretsCommand(options);
+  });
+
+secretCommand
+  .command("preview")
+  .description("Preview available secret keys (without values)")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .action((options) => {
+    previewSecretsCommand(options);
   });
 
 // ─── Project Commands ─────────────────────────────────────────────────────────────

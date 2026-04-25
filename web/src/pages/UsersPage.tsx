@@ -239,6 +239,7 @@ export default function UsersPage() {
     org_role: "member" as const,
   });
   const [inviting, setInviting] = useState(false);
+  const [checkingUser, setCheckingUser] = useState(false);
 
   const [isControlOpen, setIsControlOpen] = useState(false);
   const [selectedUser, setSelectedControlUser] = useState<any>(null);
@@ -299,7 +300,7 @@ export default function UsersPage() {
   // Reset page on search change
   useEffect(() => {
     reset();
-  }, [search]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [search]);  
 
   // Deprecated loadVault (integrated into loadUsers)
   const loadVault = async () => {};
@@ -308,32 +309,30 @@ export default function UsersPage() {
     e.preventDefault();
     if (!currentOrg) return;
     setInviting(true);
+    setCheckingUser(true);
+    
     try {
-      // 1. Search if user exists
-      const searchRes = await api.searchUsers(inviteForm.email);
-      let targetUser = searchRes.users.find((u: any) => u.email === inviteForm.email);
-      
-      let userId = targetUser?.id;
-
-      // 2. Create if not exists (only global admins can do this, otherwise we expect existing user)
-      if (!userId) {
-        if (!me?.isAdmin) {
-           throw new Error("User with this email does not exist. Only global admins can create new accounts.");
-        }
-        const createRes = await api.createUser({ ...inviteForm });
-        userId = createRes.user.id;
-      }
-
-      // 3. Add to organization
-      await api.addOrgMember(currentOrg.id, { userId, role: inviteForm.org_role });
-      
-      await loadUsers();
-      setIsInviteOpen(false);
-      setInviteForm({ email: "", name: "", password: "", org_role: "member" });
-      toast({
-        title: "Team Updated",
-        description: `${inviteForm.email} has been added to the organization.`,
+      const inviteRes = await api.sendInvitation({
+        email: inviteForm.email,
+        orgId: currentOrg.id,
+        orgName: currentOrg.name,
+        role: inviteForm.org_role,
       });
+
+      if (inviteRes.success) {
+        const message = inviteRes.userExists 
+          ? `Invitation email sent to ${inviteForm.email}`
+          : `Sign-up invitation sent to ${inviteForm.email}`;
+        
+        toast({
+          title: "Invitation Sent",
+          description: message,
+        });
+        setIsInviteOpen(false);
+        setInviteForm({ email: "", name: "", password: "", org_role: "member" });
+      } else {
+        throw new Error(inviteRes.error || "Failed to send invitation");
+      }
     } catch (err: any) {
       toast({
         title: "Action Failed",
@@ -342,6 +341,7 @@ export default function UsersPage() {
       });
     } finally {
       setInviting(false);
+      setCheckingUser(false);
     }
   };
 
@@ -938,37 +938,37 @@ export default function UsersPage() {
                 <DialogTitle className="text-lg font-bold tracking-tight">Add Team Member</DialogTitle>
               </div>
             </DialogHeader>
+            
             <form id="invite-form" onSubmit={handleInvite} className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label className="text-xs font-bold uppercase text-muted-foreground ml-1">Name</Label>
-                  <Input placeholder="John Doe" className="h-8 rounded-lg bg-muted/20 border-border text-xs" value={inviteForm.name} onChange={(e) => setInviteForm({ ...inviteForm, name: e.target.value })} required />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs font-bold uppercase text-muted-foreground ml-1">Org Role</Label>
-                  <Select value={inviteForm.org_role} onValueChange={(v: any) => setInviteForm({ ...inviteForm, org_role: v })}>
-                    <SelectTrigger className="h-8 rounded-lg bg-muted/20 border-border text-xs"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="member">Member</SelectItem>
-                      <SelectItem value="admin">Admin</SelectItem>
-                      {me?.isAdmin && <SelectItem value="owner">Owner</SelectItem>}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
               <div className="space-y-1">
                 <Label className="text-xs font-bold uppercase text-muted-foreground ml-1">Email</Label>
-                <Input type="email" placeholder="john@company.com" className="h-8 rounded-lg bg-muted/20 border-border text-xs" value={inviteForm.email} onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })} required />
+                <Input 
+                  type="email" 
+                  placeholder="john@company.com" 
+                  className="h-8 rounded-lg bg-muted/20 border-border text-xs" 
+                  value={inviteForm.email} 
+                  onChange={(e) => {
+                    setInviteForm({ ...inviteForm, email: e.target.value });
+                  }} 
+                  required 
+                />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs font-bold uppercase text-muted-foreground ml-1">Password (New User Only)</Label>
-                <Input type="password" placeholder="••••••••" className="h-8 rounded-lg bg-muted/20 border-border text-xs" value={inviteForm.password} onChange={(e) => setInviteForm({ ...inviteForm, password: e.target.value })} />
+                <Label className="text-xs font-bold uppercase text-muted-foreground ml-1">Org Role</Label>
+                <Select value={inviteForm.org_role} onValueChange={(v: any) => setInviteForm({ ...inviteForm, org_role: v })}>
+                  <SelectTrigger className="h-8 rounded-lg bg-muted/20 border-border text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="member">Member</SelectItem>
+                    <SelectItem value="admin">Admin</SelectItem>
+                    {me?.isAdmin && <SelectItem value="owner">Owner</SelectItem>}
+                  </SelectContent>
+                </Select>
               </div>
             </form>
           </div>
           <DialogFooter className="px-6 pb-6 pt-0">
-            <Button form="invite-form" type="submit" disabled={inviting} className="w-full h-9 rounded-lg text-xs font-bold">
-              {inviting ? <Loader2 className="animate-spin size-3" /> : "Add User"}
+            <Button form="invite-form" type="submit" disabled={inviting || checkingUser} className="w-full h-9 rounded-lg text-xs font-bold">
+              {checkingUser ? <Loader2 className="animate-spin size-3" /> : inviting ? <Loader2 className="animate-spin size-3" /> : "Send Invite"}
             </Button>
           </DialogFooter>
         </DialogContent>

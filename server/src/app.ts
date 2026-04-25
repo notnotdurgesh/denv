@@ -9,6 +9,7 @@ import auditLogsRoutes from './routes/auditRoutes';
 import presetRoutes from './routes/accessPresetRoutes';
 import userAssetRoutes from './routes/userAssetRoutes';
 import organizationRoutes from './routes/organizationRoutes';
+import invitationRoutes from './routes/invitationRoutes';
 import { profilerMiddleware } from './middleware/profilerMiddleware';
 import logger from './utils/logger';
 import { requestIdMiddleware } from './utils/requestId';
@@ -161,6 +162,7 @@ app.use('/audit-logs', auditLogsRoutes);
 app.use('/access-presets', presetRoutes);
 app.use('/user-assets', userAssetRoutes);
 app.use('/orgs', organizationRoutes);
+app.use('/invitations', invitationRoutes);
 
 // ── Global Error Handler ─────────────────────────────────────────────────────
 app.use((err: any, req: Request, res: Response, _next: any) => {

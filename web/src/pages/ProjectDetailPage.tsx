@@ -104,14 +104,14 @@ export default function ProjectDetailPage() {
   // Reset secrets page when env changes
   useEffect(() => {
     resetSecretsPage();
-  }, [env]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [env]);  
 
   // Reset audit page when tab changes to audit
   useEffect(() => {
     if (activeTab === 'audit') {
       resetAuditPage();
     }
-  }, [activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeTab]);  
 
   const loadData = useCallback(async () => {
     setLoading(true);

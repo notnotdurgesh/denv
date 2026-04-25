@@ -1,0 +1,59 @@
+/**
+ * Invitation Routes
+ * Routes for team invitation functionality
+ */
+
+import { Router } from 'express';
+import { requireAuth } from '../middleware/authMiddleware';
+import { emailRateLimiter, emailRateLimitMiddleware } from '../middleware/rateLimitMiddleware';
+import {
+  sendInvitation,
+  checkUserExistsEndpoint,
+  getInvitationHistory,
+  getPendingInvitations,
+  acceptInvitation,
+  declineInvitation,
+} from '../controllers/invitationController';
+
+const router = Router();
+
+// All invitation routes require authentication
+router.use(requireAuth);
+
+/**
+ * POST /invitations/send
+ * Send team invitation email
+ */
+router.post('/send', emailRateLimiter, emailRateLimitMiddleware, sendInvitation);
+
+/**
+ * GET /invitations/check-user?email=...
+ * Check if user exists on platform
+ */
+router.get('/check-user', checkUserExistsEndpoint);
+
+/**
+ * GET /invitations/history
+ * Get invitation history for current user
+ */
+router.get('/history', getInvitationHistory);
+
+/**
+ * GET /invitations/pending
+ * Get pending invitations for current user
+ */
+router.get('/pending', getPendingInvitations);
+
+/**
+ * POST /invitations/accept
+ * Accept an invitation
+ */
+router.post('/accept', acceptInvitation);
+
+/**
+ * POST /invitations/decline
+ * Decline an invitation
+ */
+router.post('/decline', declineInvitation);
+
+export default router;

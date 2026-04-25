@@ -126,14 +126,15 @@ export const addMember = async (req: any, res: Response) => {
 
   // SECURITY: Validate role against allowlist — reject any role not in this list.
   // Without this, an org admin could POST { role: 'owner' } to promote anyone.
-  const VALID_ROLES = ['member', 'admin'];
+  const VALID_ROLES = ['member', 'admin', 'owner'];
   const safeRole = VALID_ROLES.includes(role) ? role : 'member';
-  // Only platform admins can grant the 'owner' role
-  if (role === 'owner' && !req.user.is_platform_admin) {
-    logger.warn({ userId: req.user.id, orgId, targetUserId: userId, attemptedRole: role }, 'Org member add denied: owner promotion requires platform admin');
-    return res.status(403).json({ error: 'Only platform admins can assign the owner role.' });
+  
+  // Only org owners can grant the 'owner' role
+  if (role === 'owner' && req.orgRole !== 'owner') {
+    logger.warn({ userId: req.user.id, orgId, targetUserId: userId, attemptedRole: role }, 'Org member add denied: owner promotion requires org owner');
+    return res.status(403).json({ error: 'Only organization owners can assign the owner role.' });
   }
-  const finalRole = role === 'owner' && req.user.is_platform_admin ? 'owner' : safeRole;
+  const finalRole = role === 'owner' && req.orgRole === 'owner' ? 'owner' : safeRole;
 
   try {
     // Permission check (handled by middleware but added here for safety if called directly)

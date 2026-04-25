@@ -370,3 +370,31 @@ export async function migrateLegacySecretsCommand(options: { env?: string; all?:
   }
 }
 
+
+export async function previewSecretsCommand(options: { env: string }) {
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
+  const environment = options.env || "dev";
+  assertEnvironment(environment);
+
+  try {
+    // GET /projects/:id/secrets returns { secrets: Record<key, SecretEntry | string> }
+    const data = await apiFetch<SecretsResponse>(`/projects/${projectId}/secrets?env=${environment}`);
+    
+    const secretKeys = Object.keys(data.secrets);
+    
+    if (secretKeys.length === 0) {
+      console.log(` No secrets found in '${environment}' environment`);
+      return;
+    }
+
+    console.log(` Secrets available in '${environment}' environment (${secretKeys.length} total):`);
+    console.log();
+    secretKeys.forEach((key, index) => {
+      console.log(`   ${index + 1}. ${key}`);
+    });
+  } catch (err: any) {
+    console.error(` Failed to preview secrets: ${err.message}`);
+  }
+}
+

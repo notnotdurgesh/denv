@@ -145,6 +145,23 @@ export const api = {
   addOrgMember: (id: string, body: any) => request("POST", `/orgs/${id}/members`, body),
   removeOrgMember: (id: string, uid: string) => request("DELETE", `/orgs/${id}/members/${uid}`),
 
+  // Onboarding
+  completeOnboarding: () => request("POST", "/auth/onboarding/complete"),
+
+  // Invitations
+  sendInvitation: (body: { email: string; orgId: string; orgName: string; role?: string; message?: string }) =>
+    request("POST", "/invitations/send", body),
+  checkUserExists: (email: string) =>
+    request("GET", `/invitations/check-user?email=${encodeURIComponent(email)}`),
+  getInvitationHistory: (limit = 50) =>
+    request("GET", `/invitations/history?limit=${limit}`),
+  getPendingInvitations: () =>
+    request("GET", "/invitations/pending"),
+  acceptInvitation: (body: { token: string }) =>
+    request("POST", "/invitations/accept", body),
+  declineInvitation: (body: { token: string }) =>
+    request("POST", "/invitations/decline", body),
+
   // Custom request
   request: (method: string, path: string, body?: any) => request(method, path, body),
 };

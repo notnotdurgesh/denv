@@ -18,7 +18,7 @@ import {
   CardFooter,
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { LockKeyhole, Loader2, ArrowRight } from "lucide-react";
+import { LockKeyhole, Loader2, ArrowRight, Eye, EyeOff } from "lucide-react";
 
 export default function LoginPage() {
   const { login, user } = useAuth();
@@ -30,6 +30,7 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [initLoading, setInitLoading] = useState(true);
+  const [showPassword, setShowPassword] = useState(false);
   
   // MFA state
   const [mfaRequired, setMfaRequired] = useState(false);
@@ -37,7 +38,12 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (user) {
-      navigate("/dashboard");
+      // Redirect based on isNewUser status
+      if (user.isNewUser) {
+        navigate("/onboarding");
+      } else {
+        navigate("/dashboard");
+      }
       return;
     }
     api
@@ -257,17 +263,27 @@ export default function LoginPage() {
                     Password
                   </Label>
                 </div>
-                <Input
-                  id="password"
-                  type="password"
-                  placeholder="••••••••••••"
-                  className="h-12 rounded-lg bg-background border-border px-4 focus:bg-background transition-all font-mono"
-                  value={form.password}
-                  onChange={(e) =>
-                    setForm((p) => ({ ...p, password: e.target.value }))
-                  }
-                  required
-                />
+                <div className="relative">
+                  <Input
+                    id="password"
+                    type={showPassword ? "text" : "password"}
+                    placeholder="••••••••••••"
+                    className="h-12 rounded-lg bg-background border-border px-4 pr-12 focus:bg-background transition-all font-mono"
+                    value={form.password}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, password: e.target.value }))
+                    }
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                    tabIndex={-1}
+                  >
+                    {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                  </button>
+                </div>
               </div>
 
               {error && (

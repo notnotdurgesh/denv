@@ -44,7 +44,7 @@ export default function VaultPage() {
   // Reset to page 1 when search changes (client-side filter)
   useEffect(() => {
     reset();
-  }, [search]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [search]);  
 
   const handleView = async (id: string) => {
     if (revealed[id]) {

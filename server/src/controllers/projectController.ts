@@ -212,20 +212,33 @@ export const updateProject = async (req: any, res: Response) => {
   const { name, description, github_repo, offlineEnabled, keyRotationRequired } = req.body;
   try {
     const projectCheck = await query(
-      "SELECT created_by FROM projects WHERE id = $1",
+      "SELECT created_by, org_id FROM projects WHERE id = $1",
       [id],
     );
     if (!projectCheck.rows.length)
       return res.status(404).json({ error: "Project not found." });
 
-    if (
-      !req.user.is_platform_admin &&
-      projectCheck.rows[0].created_by !== req.user.id
-    ) {
+    const project = projectCheck.rows[0];
+
+    // Check if user has permission: platform admin, project creator, or org owner/admin
+    let hasPermission = req.user.is_platform_admin || project.created_by === req.user.id;
+    
+    if (!hasPermission) {
+      // Check org role
+      const orgMemberCheck = await query(
+        'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+        [project.org_id, req.user.id],
+      );
+      if (orgMemberCheck.rows.length && (orgMemberCheck.rows[0].role === 'owner' || orgMemberCheck.rows[0].role === 'admin')) {
+        hasPermission = true;
+      }
+    }
+
+    if (!hasPermission) {
       return res
         .status(403)
         .json({
-          error: "Only project owners or admins can update this project.",
+          error: "Only project owners or org owners/admins can update this project.",
         });
     }
 
@@ -260,20 +273,33 @@ export const deleteProject = async (req: any, res: Response) => {
   const { id } = req.params;
   try {
     const projectCheck = await query(
-      "SELECT created_by FROM projects WHERE id = $1",
+      "SELECT created_by, org_id FROM projects WHERE id = $1",
       [id],
     );
     if (!projectCheck.rows.length)
       return res.status(404).json({ error: "Project not found." });
 
-    if (
-      !req.user.is_platform_admin &&
-      projectCheck.rows[0].created_by !== req.user.id
-    ) {
+    const project = projectCheck.rows[0];
+
+    // Check if user has permission: platform admin, project creator, or org owner/admin
+    let hasPermission = req.user.is_platform_admin || project.created_by === req.user.id;
+    
+    if (!hasPermission) {
+      // Check org role
+      const orgMemberCheck = await query(
+        'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+        [project.org_id, req.user.id],
+      );
+      if (orgMemberCheck.rows.length && (orgMemberCheck.rows[0].role === 'owner' || orgMemberCheck.rows[0].role === 'admin')) {
+        hasPermission = true;
+      }
+    }
+
+    if (!hasPermission) {
       return res
         .status(403)
         .json({
-          error: "Only project owners or admins can delete this project.",
+          error: "Only project owners or org owners/admins can delete this project.",
         });
     }
 
@@ -334,19 +360,32 @@ export const addMember = async (req: any, res: Response) => {
       return res.status(404).json({ error: "Target user not found." });
 
     const projectCheck = await query(
-      "SELECT created_by FROM projects WHERE id = $1",
+      "SELECT created_by, org_id FROM projects WHERE id = $1",
       [projectId],
     );
     if (!projectCheck.rows.length)
       return res.status(404).json({ error: "Project not found." });
 
-    if (
-      !req.user.is_platform_admin &&
-      projectCheck.rows[0].created_by !== req.user.id
-    ) {
+    const project = projectCheck.rows[0];
+
+    // Check if user has permission: platform admin, project creator, or org owner/admin
+    let hasPermission = req.user.is_platform_admin || project.created_by === req.user.id;
+    
+    if (!hasPermission) {
+      // Check org role
+      const orgMemberCheck = await query(
+        'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+        [project.org_id, req.user.id],
+      );
+      if (orgMemberCheck.rows.length && (orgMemberCheck.rows[0].role === 'owner' || orgMemberCheck.rows[0].role === 'admin')) {
+        hasPermission = true;
+      }
+    }
+
+    if (!hasPermission) {
       return res
         .status(403)
-        .json({ error: "Only project owners or admins can manage members." });
+        .json({ error: "Only project owners or org owners/admins can manage members." });
     }
 
     const result = await query(
@@ -427,19 +466,32 @@ export const removeMember = async (req: any, res: Response) => {
   const { id: projectId, userId } = req.params;
   try {
     const projectCheck = await query(
-      "SELECT created_by FROM projects WHERE id = $1",
+      "SELECT created_by, org_id FROM projects WHERE id = $1",
       [projectId],
     );
     if (!projectCheck.rows.length)
       return res.status(404).json({ error: "Project not found." });
 
-    if (
-      !req.user.is_platform_admin &&
-      projectCheck.rows[0].created_by !== req.user.id
-    ) {
+    const project = projectCheck.rows[0];
+
+    // Check if user has permission: platform admin, project creator, or org owner/admin
+    let hasPermission = req.user.is_platform_admin || project.created_by === req.user.id;
+    
+    if (!hasPermission) {
+      // Check org role
+      const orgMemberCheck = await query(
+        'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+        [project.org_id, req.user.id],
+      );
+      if (orgMemberCheck.rows.length && (orgMemberCheck.rows[0].role === 'owner' || orgMemberCheck.rows[0].role === 'admin')) {
+        hasPermission = true;
+      }
+    }
+
+    if (!hasPermission) {
       return res
         .status(403)
-        .json({ error: "Only project owners or admins can manage members." });
+        .json({ error: "Only project owners or org owners/admins can manage members." });
     }
 
     await query(

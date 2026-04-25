@@ -145,11 +145,11 @@ export function useQuery<T>(
     } finally {
       setLoading(false);
     }
-  }, [key, options.skip, options.ttl]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, options.skip, options.ttl]);  
 
   useEffect(() => {
     run(options.forceRefresh ?? false);
-  }, [key, options.forceRefresh, options.skip]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, options.forceRefresh, options.skip]);  
 
   // Subscribe to external cache updates (e.g. from mutations)
   useEffect(() => {
@@ -229,11 +229,11 @@ export function usePaginatedQuery<T>(
     } finally {
       setLoading(false);
     }
-  }, [baseKey, dataKey, options.skip, options.ttl]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [baseKey, dataKey, options.skip, options.ttl]);  
 
   useEffect(() => {
     run(page, pageSize, options.forceRefresh ?? false);
-  }, [page, pageSize, baseKey, options.forceRefresh, options.skip]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [page, pageSize, baseKey, options.forceRefresh, options.skip]);  
 
   const setPage = useCallback((p: number) => setPageState(p), []);
   const setPageSize = useCallback((ps: number) => {
@@ -294,7 +294,7 @@ export function useMutation<TData, TVariables>(
     } finally {
       setLoading(false);
     }
-  }, [mutationFn, options]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mutationFn, options]);  
 
   return { mutate, loading, error };
 }

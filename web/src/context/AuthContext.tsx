@@ -8,6 +8,7 @@ export interface User {
   name: string;
   isAdmin: boolean;
   mfaEnabled: boolean;
+  isNewUser: boolean;
   publicKey?: string;
   privateKey?: CryptoKey;
 }

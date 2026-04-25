@@ -67,6 +67,9 @@ export async function runMigrations() {
         IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='users' AND column_name='mfa_enabled') THEN
           ALTER TABLE users ADD COLUMN mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;
         END IF;
+        IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='users' AND column_name='is_new_user') THEN
+          ALTER TABLE users ADD COLUMN is_new_user BOOLEAN NOT NULL DEFAULT TRUE;
+        END IF;
         IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='projects' AND column_name='key_rotation_required') THEN
           ALTER TABLE projects ADD COLUMN key_rotation_required BOOLEAN NOT NULL DEFAULT FALSE;
         END IF;

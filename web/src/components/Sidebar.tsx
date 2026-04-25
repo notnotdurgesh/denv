@@ -1,14 +1,15 @@
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button } from './ui/button';
-import { LayoutDashboard, Users, LogOut, LockKeyhole, Tags, ShieldAlert, BookOpen, Briefcase, ChevronDown, Building2, Plus, Check, Shield } from 'lucide-react';
+import { LayoutDashboard, Users, LogOut, LockKeyhole, Tags, ShieldAlert, BookOpen, Briefcase, ChevronDown, Building2, Plus, Check, Shield, Mail, X, Loader2 } from 'lucide-react';
 import { useOrg } from '../context/OrgContext';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator, DropdownMenuLabel } from './ui/dropdown-menu';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from './ui/dialog';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { api } from '../api/client';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 
 const navItems = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
@@ -26,9 +27,59 @@ export default function Sidebar() {
   const { user, logout } = useAuth();
   const { orgs, currentOrg, setCurrentOrgById, refreshOrgs } = useOrg();
   const navigate = useNavigate();
+  const location = useLocation();
   const [isCreateOrgOpen, setIsCreateOrgOpen] = useState(false);
   const [newOrgName, setNewOrgName] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Pending invitations state
+  const [pendingInvites, setPendingInvites] = useState<any[]>([]);
+  const [acceptingInvite, setAcceptingInvite] = useState<string | null>(null);
+  const [decliningInvite, setDecliningInvite] = useState<string | null>(null);
+
+  // Check if user is on onboarding page
+  const isOnboarding = location.pathname === '/onboarding';
+
+  // Fetch pending invitations
+  useEffect(() => {
+    if (user && !isOnboarding) {
+      loadPendingInvites();
+    }
+  }, [user, isOnboarding]);
+
+  const loadPendingInvites = async () => {
+    try {
+      const data = await api.getPendingInvitations();
+      setPendingInvites(data.invitations || []);
+    } catch (err) {
+      console.error('Failed to load pending invitations:', err);
+    }
+  };
+
+  const handleAcceptInvite = async (token: string) => {
+    setAcceptingInvite(token);
+    try {
+      await api.acceptInvitation({ token });
+      await loadPendingInvites();
+      await refreshOrgs();
+    } catch (err: any) {
+      console.error('Failed to accept invitation:', err);
+    } finally {
+      setAcceptingInvite(null);
+    }
+  };
+
+  const handleDeclineInvite = async (token: string) => {
+    setDecliningInvite(token);
+    try {
+      await api.declineInvitation({ token });
+      await loadPendingInvites();
+    } catch (err: any) {
+      console.error('Failed to decline invitation:', err);
+    } finally {
+      setDecliningInvite(null);
+    }
+  };
 
   // MFA state
   const [isMfaOpen, setIsMfaOpen] = useState(false);
@@ -100,57 +151,70 @@ export default function Sidebar() {
       </div>
 
       <div className="px-3 pb-4">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" className="w-full h-11 justify-between px-3 rounded-xl bg-sidebar-accent/20 border border-sidebar-border/50 hover:bg-sidebar-accent/50 hover:border-sidebar-border transition-all duration-200 group active:scale-[0.98]">
-              <div className="flex items-center gap-2.5 overflow-hidden">
-                <div className="h-6 w-6 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0 border border-primary/10">
-                  <Building2 size={13} />
-                </div>
-                <span className="text-sm font-semibold text-sidebar-foreground truncate tracking-tight">
-                  {currentOrg?.name || 'Select Team'}
-                </span>
-              </div>
-              <ChevronDown size={14} className="text-muted-foreground/40 group-hover:text-sidebar-foreground transition-colors" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-56 p-1.5" align="start" sideOffset={8}>
-            <div className="px-2 py-1.5 text-[10px] uppercase font-bold tracking-widest text-muted-foreground/60">Your Teams</div>
-            <div className="flex flex-col gap-0.5">
-              {orgs.map(org => (
-                <DropdownMenuItem 
-                  key={org.id} 
-                  onClick={() => setCurrentOrgById(org.id)}
-                  className={`flex items-center justify-between rounded-lg cursor-pointer transition-all ${
-                    currentOrg?.id === org.id 
-                      ? 'bg-primary/10 text-primary font-bold' 
-                      : 'text-sidebar-foreground/70 hover:bg-sidebar-accent'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 overflow-hidden">
-                    <div className={`h-6 w-6 rounded-md flex items-center justify-center text-[10px] font-bold ${
-                      currentOrg?.id === org.id ? 'bg-primary/20' : 'bg-muted/50'
-                    }`}>
-                      {org.name.charAt(0).toUpperCase()}
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div className={isOnboarding ? "opacity-50 pointer-events-none" : ""}>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" className="w-full h-11 justify-between px-3 rounded-xl bg-sidebar-accent/20 border border-sidebar-border/50 hover:bg-sidebar-accent/50 hover:border-sidebar-border transition-all duration-200 group active:scale-[0.98]">
+                      <div className="flex items-center gap-2.5 overflow-hidden">
+                        <div className="h-6 w-6 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0 border border-primary/10">
+                          <Building2 size={13} />
+                        </div>
+                        <span className="text-sm font-semibold text-sidebar-foreground truncate tracking-tight">
+                          {currentOrg?.name || 'Select Team'}
+                        </span>
+                      </div>
+                      <ChevronDown size={14} className="text-muted-foreground/40 group-hover:text-sidebar-foreground transition-colors" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent className="w-56 p-1.5" align="start" sideOffset={8}>
+                    <div className="px-2 py-1.5 text-[10px] uppercase font-bold tracking-widest text-muted-foreground/60">Your Teams</div>
+                    <div className="flex flex-col gap-0.5">
+                      {orgs.map(org => (
+                        <DropdownMenuItem 
+                          key={org.id} 
+                          onClick={() => setCurrentOrgById(org.id)}
+                          className={`flex items-center justify-between rounded-lg cursor-pointer transition-all ${
+                            currentOrg?.id === org.id 
+                              ? 'bg-primary/10 text-primary font-bold' 
+                              : 'text-sidebar-foreground/70 hover:bg-sidebar-accent'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 overflow-hidden">
+                            <div className={`h-6 w-6 rounded-md flex items-center justify-center text-[10px] font-bold ${
+                              currentOrg?.id === org.id ? 'bg-primary/20' : 'bg-muted/50'
+                            }`}>
+                              {org.name.charAt(0).toUpperCase()}
+                            </div>
+                            <span className="truncate">{org.name}</span>
+                          </div>
+                          {currentOrg?.id === org.id && <Check size={14} className="shrink-0" />}
+                        </DropdownMenuItem>
+                      ))}
                     </div>
-                    <span className="truncate">{org.name}</span>
-                  </div>
-                  {currentOrg?.id === org.id && <Check size={14} className="shrink-0" />}
-                </DropdownMenuItem>
-              ))}
-            </div>
-            <DropdownMenuSeparator className="my-1.5 opacity-50" />
-            <DropdownMenuItem 
-              onClick={() => setIsCreateOrgOpen(true)} 
-              className="rounded-lg gap-2.5 cursor-pointer text-primary font-semibold hover:bg-primary/5"
-            >
-              <div className="h-6 w-6 rounded-md bg-primary/10 flex items-center justify-center">
-                <Plus size={14} />
+                    <DropdownMenuSeparator className="my-1.5 opacity-50" />
+                    <DropdownMenuItem 
+                      onClick={() => setIsCreateOrgOpen(true)} 
+                      className="rounded-lg gap-2.5 cursor-pointer text-primary font-semibold hover:bg-primary/5"
+                    >
+                      <div className="h-6 w-6 rounded-md bg-primary/10 flex items-center justify-center">
+                        <Plus size={14} />
+                      </div>
+                      New Team
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
-              New Team
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            </TooltipTrigger>
+            {isOnboarding && (
+              <TooltipContent>
+                <p>Finish onboarding first</p>
+              </TooltipContent>
+            )}
+          </Tooltip>
+        </TooltipProvider>
       </div>
 
       <nav className="flex-1 px-3 py-2 flex flex-col gap-5">
@@ -160,21 +224,33 @@ export default function Sidebar() {
           </div>
           <div className="flex flex-col gap-0.5">
             {navItems.map(item => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === '/dashboard'}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
-                    isActive
-                      ? 'bg-primary/10 text-primary shadow-[0_1px_4px_-1px_rgba(var(--primary),0.1)]'
-                      : 'text-sidebar-foreground/60 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground hover:translate-x-0.5'
-                  }`
-                }
-              >
-                <item.icon size={15} className="opacity-80 shrink-0" />
-                {item.label}
-              </NavLink>
+              <TooltipProvider key={item.to}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <div className={isOnboarding ? "opacity-50 pointer-events-none" : ""}>
+                      <NavLink
+                        to={item.to}
+                        end={item.to === '/dashboard'}
+                        className={({ isActive }) =>
+                          `flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
+                            isActive
+                              ? 'bg-primary/10 text-primary shadow-[0_1px_4px_-1px_rgba(var(--primary),0.1)]'
+                              : 'text-sidebar-foreground/60 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground hover:translate-x-0.5'
+                          }`
+                        }
+                      >
+                        <item.icon size={15} className="opacity-80 shrink-0" />
+                        {item.label}
+                      </NavLink>
+                    </div>
+                  </TooltipTrigger>
+                  {isOnboarding && (
+                    <TooltipContent>
+                      <p>Finish onboarding first</p>
+                    </TooltipContent>
+                  )}
+                </Tooltip>
+              </TooltipProvider>
             ))}
           </div>
         </div>
@@ -185,24 +261,83 @@ export default function Sidebar() {
           </div>
           <div className="flex flex-col gap-0.5">
             {secondaryItems.map(item => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
-                    isActive
-                      ? 'bg-primary/10 text-primary shadow-[0_1px_4px_-1px_rgba(var(--primary),0.1)]'
-                      : 'text-sidebar-foreground/60 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground hover:translate-x-0.5'
-                  }`
-                }
-              >
-                <item.icon size={15} className="opacity-80 shrink-0" />
-                {item.label}
-              </NavLink>
+              <TooltipProvider key={item.to}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <div className={isOnboarding ? "opacity-50 pointer-events-none" : ""}>
+                      <NavLink
+                        to={item.to}
+                        className={({ isActive }) =>
+                          `flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
+                            isActive
+                              ? 'bg-primary/10 text-primary shadow-[0_1px_4px_-1px_rgba(var(--primary),0.1)]'
+                              : 'text-sidebar-foreground/60 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground hover:translate-x-0.5'
+                          }`
+                        }
+                      >
+                        <item.icon size={15} className="opacity-80 shrink-0" />
+                        {item.label}
+                      </NavLink>
+                    </div>
+                  </TooltipTrigger>
+                  {isOnboarding && (
+                    <TooltipContent>
+                      <p>Finish onboarding first</p>
+                    </TooltipContent>
+                  )}
+                </Tooltip>
+              </TooltipProvider>
             ))}
           </div>
         </div>
       </nav>
+
+      {/* Pending Invitations Section */}
+      {!isOnboarding && pendingInvites.length > 0 && (
+        <div className="px-3 pb-3">
+          <div className="text-xs font-bold text-muted-foreground uppercase tracking-widest px-3 py-1.5 mb-1 opacity-50">
+            Pending Invites
+          </div>
+          <div className="flex flex-col gap-1.5">
+            {pendingInvites.map((invite) => (
+              <div key={invite.id} className="p-2.5 rounded-xl bg-primary/5 border border-primary/10">
+                <div className="flex items-start gap-2 mb-2">
+                  <div className="h-6 w-6 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                    <Mail size={12} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-semibold text-foreground truncate">
+                      {invite.org_name}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground truncate">
+                      Invited by {invite.inviter_name}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex gap-1.5">
+                  <Button
+                    size="sm"
+                    onClick={() => handleAcceptInvite(invite.token)}
+                    disabled={acceptingInvite === invite.token}
+                    className="flex-1 h-7 text-xs font-bold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90"
+                  >
+                    {acceptingInvite === invite.token ? <Loader2 size={12} className="animate-spin" /> : 'Accept'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => handleDeclineInvite(invite.token)}
+                    disabled={decliningInvite === invite.token}
+                    className="flex-1 h-7 text-xs font-bold rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  >
+                    {decliningInvite === invite.token ? <Loader2 size={12} className="animate-spin" /> : <X size={12} />}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="p-3 border-t border-sidebar-border/50">
         <DropdownMenu>

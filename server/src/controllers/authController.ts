@@ -8,6 +8,7 @@ import { query, logAudit } from '../db/db';
 import logger from '../utils/logger';
 import { createSession, deleteSession } from '../utils/sessionManager';
 import { redis, connectRedis } from '../utils/redisClient';
+import { capture } from '../utils/posthog';
 
 const SESSION_COOKIE = 'denv_session';
 
@@ -64,9 +65,9 @@ export const register = async (req: Request, res: Response) => {
       const isAdmin = userCount === 0;
       const password_hash = await bcrypt.hash(password, 12);
       const result = await query(
-        `INSERT INTO users (email, name, password_hash, public_key, encrypted_private_key, is_platform_admin)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, email, name, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", is_platform_admin`,
+        `INSERT INTO users (email, name, password_hash, public_key, encrypted_private_key, is_platform_admin, is_new_user)
+         VALUES ($1, $2, $3, $4, $5, $6, true)
+         RETURNING id, email, name, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", is_platform_admin, is_new_user as "isNewUser"`,
         [email, name, password_hash, publicKey, encryptedPrivateKey, isAdmin]
       );
 
@@ -74,9 +75,10 @@ export const register = async (req: Request, res: Response) => {
       const token = await createSession(user.id);
 
       logger.info({ userId: user.id }, 'First admin registered successfully');
+      capture(user.id, 'user_registered', { is_admin: isAdmin });
 
       res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
-      res.json({ user: { ...user, mfaEnabled: false } });
+      res.json({ user: { ...user, mfaEnabled: false, isNewUser: true } });
     } finally {
       // Always release the advisory lock
       await query('SELECT pg_advisory_unlock(12345)');
@@ -115,7 +117,7 @@ export const login = async (req: Request, res: Response) => {
 
   try {
     const result = await query(
-      'SELECT id, email, name, is_platform_admin, password_hash, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", mfa_enabled FROM users WHERE email = $1',
+      'SELECT id, email, name, is_platform_admin, password_hash, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", mfa_enabled, is_new_user FROM users WHERE email = $1',
       [email]
     );
     if (result.rows.length === 0) {
@@ -141,6 +143,7 @@ export const login = async (req: Request, res: Response) => {
     const token = await createSession(user.id);
     res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
     logAudit(user.id, null, 'login', { userId: user.id });
+    capture(user.id, 'user_logged_in', { mfa: false });
 
     logger.info({ userId: user.id }, 'User logged in successfully');
 
@@ -148,7 +151,7 @@ export const login = async (req: Request, res: Response) => {
     // This key material is sensitive and should only be delivered via a
     // dedicated endpoint that requires re-authentication. The client will
     // call GET /auth/key after login to retrieve it.
-    res.json({ user: { id: user.id, email: user.email, name: user.name, isAdmin: user.is_platform_admin, mfaEnabled: false, publicKey: user.publicKey } });
+    res.json({ user: { id: user.id, email: user.email, name: user.name, isAdmin: user.is_platform_admin, mfaEnabled: false, isNewUser: user.is_new_user, publicKey: user.publicKey } });
   } catch (err: any) {
     logger.error({ err: err.message }, 'Login process failed');
     res.status(500).json({ error: 'Internal server error.' });
@@ -186,7 +189,7 @@ export const verifyMfaLogin = async (req: Request, res: Response) => {
     }
 
     const result = await query(
-      'SELECT id, email, name, is_platform_admin, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", totp_secret FROM users WHERE id = $1',
+      'SELECT id, email, name, is_platform_admin, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", totp_secret, is_new_user FROM users WHERE id = $1',
       [userId],
     );
 
@@ -210,11 +213,12 @@ export const verifyMfaLogin = async (req: Request, res: Response) => {
     const token = await createSession(user.id);
     res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
     logAudit(user.id, null, 'login_mfa', { userId: user.id });
+    capture(user.id, 'user_logged_in', { mfa: true });
 
     logger.info({ userId: user.id }, 'User logged in successfully with MFA');
 
     // SEC-04 FIX: Do NOT return encryptedPrivateKey in MFA login response.
-    res.json({ user: { id: user.id, email: user.email, name: user.name, isAdmin: user.is_platform_admin, mfaEnabled: true, publicKey: user.publicKey } });
+    res.json({ user: { id: user.id, email: user.email, name: user.name, isAdmin: user.is_platform_admin, mfaEnabled: true, isNewUser: user.is_new_user, publicKey: user.publicKey } });
   } catch (err: any) {
     logger.error({ err: err.message }, 'MFA Login process failed');
     res.status(401).json({ error: 'Invalid or expired token.' });
@@ -252,7 +256,7 @@ export const me = async (req: any, res: Response) => {
 
   try {
     const result = await query(
-      'SELECT id, email, name, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", is_platform_admin as "isAdmin", mfa_enabled as "mfaEnabled", created_at FROM users WHERE id = $1',
+      'SELECT id, email, name, public_key as "publicKey", encrypted_private_key as "encryptedPrivateKey", is_platform_admin as "isAdmin", mfa_enabled as "mfaEnabled", is_new_user as "isNewUser", created_at FROM users WHERE id = $1',
       [req.user.id]
     );
     if (!result.rows.length) return res.status(404).json({ error: 'User not found.' });
@@ -260,7 +264,7 @@ export const me = async (req: any, res: Response) => {
     const user = result.rows[0];
     // SEC-04 FIX: Do NOT return encryptedPrivateKey in /me endpoint either.
     // Use GET /auth/key for that.
-    res.json({ id: user.id, email: user.email, name: user.name, isAdmin: user.isAdmin, mfaEnabled: user.mfaEnabled, publicKey: user.publicKey, created_at: user.created_at });
+    res.json({ id: user.id, email: user.email, name: user.name, isAdmin: user.isAdmin, mfaEnabled: user.mfaEnabled, isNewUser: user.isNewUser, publicKey: user.publicKey, created_at: user.created_at });
   } catch (err: any) {
     logger.error({ err: err.message }, 'Failed to fetch user info');
     res.status(500).json({ error: 'Internal server error.' });
@@ -321,6 +325,7 @@ export const verifyMfaSetup = async (req: any, res: Response) => {
 
     await query('UPDATE users SET mfa_enabled = true WHERE id = $1', [req.user.id]);
     logAudit(req.user.id, null, 'mfa_enabled', { userId: req.user.id });
+    capture(req.user.id, 'mfa_enabled');
     logger.info({ userId: req.user.id }, 'MFA enabled successfully');
 
     res.json({ success: true });
@@ -346,11 +351,27 @@ export const disableMfa = async (req: any, res: Response) => {
 
     await query('UPDATE users SET mfa_enabled = false, totp_secret = NULL WHERE id = $1', [req.user.id]);
     logAudit(req.user.id, null, 'mfa_disabled', { userId: req.user.id });
+    capture(req.user.id, 'mfa_disabled');
     logger.info({ userId: req.user.id }, 'MFA disabled successfully');
 
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err: err.message, userId: req.user.id }, 'MFA disable failed');
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
+// POST /auth/onboarding/complete
+export const completeOnboarding = async (req: any, res: Response) => {
+  try {
+    await query('UPDATE users SET is_new_user = false WHERE id = $1', [req.user.id]);
+    logAudit(req.user.id, null, 'onboarding_complete', { userId: req.user.id });
+    capture(req.user.id, 'onboarding_completed');
+    logger.info({ userId: req.user.id }, 'Onboarding completed successfully');
+
+    res.json({ success: true });
+  } catch (err: any) {
+    logger.error({ err: err.message, userId: req.user.id }, 'Onboarding completion failed');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };

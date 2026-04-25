@@ -5,6 +5,8 @@ import { connectRedis, redis } from "./src/utils/redisClient";
 import { runMigrations } from "./src/db/migrate";
 import logger from "./src/utils/logger";
 import { initTracing, shutdownTracing } from "./src/utils/tracing";
+import { initializeEmailTransporter } from "./src/services/emailService";
+import { initPostHog, shutdownPostHog } from "./src/utils/posthog";
 
 const PORT = process.env.PORT || 4000;
 
@@ -57,6 +59,9 @@ export async function bootstrap() {
   // Initialize distributed tracing
   initTracing();
 
+  // Initialize PostHog analytics
+  initPostHog();
+
   try {
     await runMigrations();
     logger.info("Database migrations completed");
@@ -78,6 +83,9 @@ export async function bootstrap() {
     logger.warn({ err: err?.message || err }, "Redis connection failed during startup");
   });
 
+  // Initialize email service
+  initializeEmailTransporter();
+
   startSessionCleanup();
 
   // Start HTTP server
@@ -96,6 +104,9 @@ export async function bootstrap() {
       try {
         // Shutdown tracing
         await shutdownTracing();
+
+        // Flush PostHog events
+        await shutdownPostHog();
         
         // Close Redis connection
         if (redis.isOpen) {

@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE,
     totp_secret   TEXT,
     mfa_enabled   BOOLEAN NOT NULL DEFAULT FALSE,
+    is_new_user   BOOLEAN NOT NULL DEFAULT TRUE,
     created_at    TIMESTAMPTZ DEFAULT now()
 );
 
@@ -141,3 +142,44 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     metadata    JSONB,
     created_at  TIMESTAMPTZ DEFAULT now()
 );
+
+-- Email tracking
+CREATE TABLE IF NOT EXISTS email_logs (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sent_by     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    to_email    TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    template    TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed', 'rate_limited')),
+    error_message TEXT,
+    metadata    JSONB DEFAULT '{}',
+    created_at  TIMESTAMPTZ DEFAULT now(),
+    sent_at     TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_logs_sent_by ON email_logs (sent_by);
+CREATE INDEX IF NOT EXISTS idx_email_logs_to_email ON email_logs (to_email);
+CREATE INDEX IF NOT EXISTS idx_email_logs_created_at ON email_logs (created_at);
+
+-- Organization invitations
+CREATE TABLE IF NOT EXISTS invitations (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id      UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    invited_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    invited_email TEXT NOT NULL,
+    role        TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin', 'owner')),
+    message     TEXT,
+    status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'expired')),
+    token       TEXT NOT NULL UNIQUE,
+    expires_at  TIMESTAMPTZ NOT NULL,
+    accepted_at TIMESTAMPTZ,
+    declined_at TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_invitations_org_id ON invitations (org_id);
+CREATE INDEX IF NOT EXISTS idx_invitations_invited_by ON invitations (invited_by);
+CREATE INDEX IF NOT EXISTS idx_invitations_invited_email ON invitations (invited_email);
+CREATE INDEX IF NOT EXISTS idx_invitations_status ON invitations (status);
+CREATE INDEX IF NOT EXISTS idx_invitations_token ON invitations (token);
+CREATE INDEX IF NOT EXISTS idx_invitations_expires_at ON invitations (expires_at);
