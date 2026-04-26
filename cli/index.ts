@@ -1042,6 +1042,7 @@ secretCommand
   .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
   .option("--read-users <users>", "Comma-separated user IDs for read access")
   .option("--write-users <users>", "Comma-separated user IDs for write access")
+  .option("--dry-run", "Show what would be done without making changes")
   .action((keyValuePair, options) => {
     setSecretCommand(keyValuePair, options);
   });
@@ -1054,6 +1055,7 @@ secretCommand
   .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
   .option("--read-users <users>", "Comma-separated user IDs for read access")
   .option("--write-users <users>", "Comma-separated user IDs for write access")
+  .option("--dry-run", "Show what would be done without making changes")
   .action((keyValuePair, options) => {
     setOrganizationSecretCommand(keyValuePair, options);
   });
@@ -1064,6 +1066,7 @@ secretCommand
   .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
   .option("--read-users <users>", "Comma-separated user IDs for read access")
   .option("--write-users <users>", "Comma-separated user IDs for write access")
+  .option("--dry-run", "Show what would be done without making changes")
   .action((key, options) => {
     updateSecretPermissionsCommand(key, options);
   });
@@ -1072,6 +1075,8 @@ secretCommand
   .command("pull")
   .description("Pull secrets with E2EE decryption to .env file")
   .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--dry-run", "Show what would be pulled without writing to file")
+  .option("--offline", "Use cached secrets (requires prior cache)")
   .action((options) => {
     pullSecretsCommand(options);
   });
@@ -1081,6 +1086,7 @@ secretCommand
   .description("Migrate legacy secrets to per-secret grant mode")
   .option("-e, --env <env>", "Environment to migrate (dev, staging, prod)")
   .option("--all", "Migrate all environments")
+  .option("--dry-run", "Show what would be migrated without making changes")
   .action((options) => {
     migrateLegacySecretsCommand(options);
   });
@@ -1091,6 +1097,77 @@ secretCommand
   .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
   .action((options) => {
     previewSecretsCommand(options);
+  });
+
+secretCommand
+  .command("cache")
+  .description("Manage local secret cache")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--save", "Save secrets to local cache")
+  .option("--clear", "Clear cached secrets for environment")
+  .option("--list", "List cached secrets")
+  .action(async (options) => {
+    const { saveSecretCache, loadSecretCache, clearSecretCache } = await import("./src/utils/secretCache");
+    const config = requireProjectConfig();
+    const projectId = config.projectId;
+    const environment = options.env || "dev";
+
+    if (options.list) {
+      const cache = loadSecretCache(projectId, environment);
+      if (cache) {
+        console.log(`Cached secrets for ${projectId}/${environment}:`);
+        console.log(`  Cached at: ${new Date(cache.cachedAt).toISOString()}`);
+        console.log(`  Expires at: ${new Date(cache.expiresAt).toISOString()}`);
+        console.log(`  Secrets: ${Object.keys(cache.secrets).join(", ")}`);
+      } else {
+        console.log("No cached secrets found for this environment.");
+      }
+    } else if (options.clear) {
+      clearSecretCache(projectId, environment);
+      console.log(pc.green(`✓ Cleared cache for ${projectId}/${environment}`));
+    } else if (options.save) {
+      try {
+        const { getUsablePrivateKey } = await import("./src/utils/config");
+        const { apiFetch } = await import("./src/utils/api");
+        const { decryptAsymmetric, decryptSymmetric } = await import("./src/utils/crypto");
+
+        const privateKey = getUsablePrivateKey();
+        const [data, projectData, meData] = await Promise.all([
+          apiFetch(`/projects/${projectId}/secrets/pull?env=${environment}`),
+          apiFetch(`/projects/${projectId}/members`),
+          apiFetch('/auth/me')
+        ]);
+
+        const currentUserId = meData.user?.id;
+        const currentUserMember = projectData.members.find((m: any) => m.id === currentUserId);
+        const encryptedProjectKey = currentUserMember?.encryptedProjectKey ?? null;
+        const projectKey = encryptedProjectKey ? decryptAsymmetric(privateKey, encryptedProjectKey) : null;
+
+        const secrets: Record<string, string> = {};
+        for (const [key, secretEntry] of Object.entries(data.secrets)) {
+          if (typeof secretEntry === 'string') {
+            secrets[key] = secretEntry;
+            continue;
+          }
+          const secret = secretEntry as any;
+          const decryptedKey = secret.encryptedSecretKey
+            ? decryptAsymmetric(privateKey, secret.encryptedSecretKey)
+            : projectKey;
+          if (!decryptedKey) continue;
+          secrets[key] = decryptSymmetric(secret.encryptedValue, decryptedKey);
+        }
+
+        saveSecretCache(projectId, environment, secrets);
+        console.log(pc.green(`✓ Cached ${Object.keys(secrets).length} secrets for ${environment}`));
+      } catch (err: any) {
+        console.error(pc.red(`✗ Failed to cache secrets: ${err.message}`));
+      }
+    } else {
+      console.log("Usage: denv secret cache [--save|--clear|--list] [--env <env>]");
+      console.log("  --save   Save current secrets to local cache");
+      console.log("  --clear  Clear cached secrets");
+      console.log("  --list   List cached secrets");
+    }
   });
 
 secretCommand
@@ -1162,6 +1239,416 @@ projectCommand
   .option("--repo <repo>", "Repository in owner/name format")
   .action((options) => {
     linkGithubRepoCommand(options);
+  });
+
+// ─── Docker Commands ──────────────────────────────────────────────────────────────
+
+const dockerCommand = program
+  .command("docker")
+  .description("Docker integration commands");
+
+dockerCommand
+  .command("manifest")
+  .description("Generate a Dockerfile template with DenV secret injection")
+  .option("-o, --output <file>", "Output file (default: Dockerfile.denv)")
+  .option("--base <image>", "Base image (default: node:20-alpine)", "node:20-alpine")
+  .action((options) => {
+    const dockerfile = `# DenV-enabled Dockerfile
+# This Dockerfile injects secrets at build time using DenV CLI
+
+FROM ${options.base || 'node:20-alpine'} AS builder
+
+# Install DenV CLI
+RUN npm install -g @denv/cli
+
+WORKDIR /app
+
+# Copy package files
+COPY package*.json ./
+
+# Install dependencies
+RUN npm ci
+
+# Copy source code
+COPY . .
+
+# Build application
+RUN npm run build
+
+# Production stage
+FROM ${options.base || 'node:20-alpine'} AS production
+
+WORKDIR /app
+
+# Copy built artifacts
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/package.json ./
+
+# DenV: Pull secrets at container startup
+# The secrets will be available in /app/.env
+ENV DENV_INJECT=true
+
+CMD ["node", "dist/index.js"]
+`;
+    const outputFile = options.output || "Dockerfile.denv";
+    fs.writeFileSync(outputFile, dockerfile);
+    console.log(pc.green(`✓ Generated ${outputFile}`));
+    console.log("  Add 'RUN denv secret pull --env production' in your build stage");
+  });
+
+dockerCommand
+  .command("build")
+  .description("Build Docker image with secrets injected")
+  .option("-t, --tag <tag>", "Image tag")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--no-cache", "Build without cache")
+  .action(async (options) => {
+    const config = requireProjectConfig();
+    const projectId = config.projectId;
+    const environment = options.env || "dev";
+
+    try {
+      const { getUsablePrivateKey } = await import("./src/utils/config");
+      const privateKey = getUsablePrivateKey();
+      const { apiFetch } = await import("./src/utils/api");
+      const { decryptAsymmetric, decryptSymmetric } = await import("./src/utils/crypto");
+
+      const [data, projectData, meData] = await Promise.all([
+        apiFetch(`/projects/${projectId}/secrets/pull?env=${environment}`),
+        apiFetch(`/projects/${projectId}/members`),
+        apiFetch('/auth/me')
+      ]);
+
+      const currentUserId = meData.user?.id;
+      const currentUserMember = projectData.members.find((m: any) => m.id === currentUserId);
+      const encryptedProjectKey = currentUserMember?.encryptedProjectKey ?? null;
+      const projectKey = encryptedProjectKey ? decryptAsymmetric(privateKey, encryptedProjectKey) : null;
+
+      let envContent = "";
+      for (const [key, secretEntry] of Object.entries(data.secrets)) {
+        if (typeof secretEntry === 'string') {
+          envContent += `${key}=${secretEntry}\n`;
+          continue;
+        }
+        const secret = secretEntry as any;
+        const decryptedKey = secret.encryptedSecretKey
+          ? decryptAsymmetric(privateKey, secret.encryptedSecretKey)
+          : projectKey;
+        if (!decryptedKey) continue;
+        const value = decryptSymmetric(secret.encryptedValue, decryptedKey);
+        const safeValue = value.includes('\n') ? JSON.stringify(value) : value;
+        envContent += `${key}=${safeValue}\n`;
+      }
+
+      const dockerfileContent = `
+FROM node:20-alpine
+WORKDIR /app
+COPY .env .
+RUN echo "Secrets injected at build time"
+CMD ["node", "index.js"]
+`;
+      fs.writeFileSync("Dockerfile", dockerfileContent);
+
+      const buildArgs = ["build", "-t", options.tag || "denv-app:latest", "."];
+      if (options.noCache) buildArgs.push("--no-cache");
+
+      const { spawn } = await import("child_process");
+      const docker = spawn("docker", buildArgs, { stdio: "inherit", shell: true });
+
+      docker.on("exit", (code) => {
+        if (code === 0) {
+          console.log(pc.green(`✓ Docker image built successfully`));
+        } else {
+          console.error(pc.red(`✗ Docker build failed with code ${code}`));
+        }
+      });
+    } catch (err: any) {
+      console.error(pc.red(`✗ Failed to build with secrets: ${err.message}`));
+    }
+  });
+
+dockerCommand
+  .command("run")
+  .description("Run Docker container with secrets")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--image <image>", "Docker image to run")
+  .option("--rm", "Remove container after exit")
+  .option("--", "...args", "Additional docker run arguments")
+  .action(async (options) => {
+    const config = requireProjectConfig();
+    const projectId = config.projectId;
+    const environment = options.env || "dev";
+
+    try {
+      const { getUsablePrivateKey } = await import("./src/utils/config");
+      const privateKey = getUsablePrivateKey();
+      const { apiFetch } = await import("./src/utils/api");
+      const { decryptAsymmetric, decryptSymmetric } = await import("./src/utils/crypto");
+
+      const [data, projectData, meData] = await Promise.all([
+        apiFetch(`/projects/${projectId}/secrets/pull?env=${environment}`),
+        apiFetch(`/projects/${projectId}/members`),
+        apiFetch('/auth/me')
+      ]);
+
+      const currentUserId = meData.user?.id;
+      const currentUserMember = projectData.members.find((m: any) => m.id === currentUserId);
+      const encryptedProjectKey = currentUserMember?.encryptedProjectKey ?? null;
+      const projectKey = encryptedProjectKey ? decryptAsymmetric(privateKey, encryptedProjectKey) : null;
+
+      const envVars: string[] = [];
+      for (const [key, secretEntry] of Object.entries(data.secrets)) {
+        if (typeof secretEntry === 'string') {
+          envVars.push(`${key}=${secretEntry}`);
+          continue;
+        }
+        const secret = secretEntry as any;
+        const decryptedKey = secret.encryptedSecretKey
+          ? decryptAsymmetric(privateKey, secret.encryptedSecretKey)
+          : projectKey;
+        if (!decryptedKey) continue;
+        const value = decryptSymmetric(secret.encryptedValue, decryptedKey);
+        envVars.push(`${key}=${value}`);
+      }
+
+      const { spawn } = await import("child_process");
+      const dockerArgs = ["run", "--rm"];
+      for (const envVar of envVars) {
+        dockerArgs.push("-e", envVar);
+      }
+      dockerArgs.push(options.image || "denv-app:latest");
+
+      console.log(pc.cyan(`Running container with ${envVars.length} secrets...`));
+      const docker = spawn("docker", dockerArgs, { stdio: "inherit", shell: true });
+      docker.on("exit", (code) => process.exit(code || 0));
+    } catch (err: any) {
+      console.error(pc.red(`✗ Failed to run container: ${err.message}`));
+    }
+  });
+
+dockerCommand
+  .command("compose")
+  .description("Generate docker-compose.yml with DenV secrets")
+  .option("-o, --output <file>", "Output file (default: docker-compose.yml)")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--service <name>", "Service name", "app")
+  .option("--image <image>", "Docker image")
+  .action(async (options) => {
+    const config = requireProjectConfig();
+    const projectId = config.projectId;
+
+    const compose = `version: '3.8'
+
+services:
+  ${options.service || 'app'}:
+    image: ${options.image || 'denv-app:latest'}
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=${options.env || 'development'}
+    restart: unless-stopped
+
+  # DenV sidecar - fetches secrets at runtime
+  denv-sidecar:
+    image: denv/cli:latest
+    volumes:
+      - ./denv-secrets:/secrets
+    environment:
+      - DENV_PROJECT_ID=${projectId}
+      - DENV_ENV=${options.env || 'development'}
+    command: ["secret", "pull", "--env", "${options.env || 'development'}"]
+    profiles:
+      - denv
+`;
+    const outputFile = options.output || "docker-compose.yml";
+    fs.writeFileSync(outputFile, compose);
+    console.log(pc.green(`✓ Generated ${outputFile}`));
+    console.log("  Run 'denv secret pull --env production' to generate .env file");
+  });
+
+// ─── Kubernetes Commands ─────────────────────────────────────────────────────────
+
+const k8sCommand = program
+  .command("kubernetes")
+  .alias("k8s")
+  .description("Kubernetes integration commands");
+
+k8sCommand
+  .command("manifest")
+  .description("Generate Kubernetes manifests with DenV integration")
+  .option("-o, --output <dir>", "Output directory (default: k8s/)")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "production")
+  .option("--namespace <ns>", "Kubernetes namespace", "default")
+  .option("--service <name>", "Service name", "denv-app")
+  .action((options) => {
+    const config = requireProjectConfig();
+    const outputDir = options.output || "k8s";
+    if (!fs.existsSync(outputDir)) {
+      fs.mkdirSync(outputDir, { recursive: true });
+    }
+
+    const deployment = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${options.service || 'denv-app'}
+  namespace: ${options.namespace || 'default'}
+  labels:
+    app: ${options.service || 'denv-app'}
+    denv-managed: "true"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ${options.service || 'denv-app'}
+  template:
+    metadata:
+      labels:
+        app: ${options.service || 'denv-app'}
+    spec:
+      initContainers:
+      - name: denv-init
+        image: denv/cli:latest
+        command: ["denv", "secret", "pull", "--env", "${options.env || 'production'}"]
+        env:
+        - name: DENV_PROJECT_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.annotations['denv.project-id']
+        - name: DENV_SERVER_URL
+          value: "https://denv.durgeshwant.com/api"
+        volumeMounts:
+        - name: denv-secrets
+          mountPath: /app/.env
+          subPath: .env
+      containers:
+      - name: app
+        image: denv-app:latest
+        ports:
+        - containerPort: 8080
+        volumeMounts:
+        - name: denv-secrets
+          mountPath: /app/.env
+          subPath: .env
+        envFrom:
+        - configMapRef:
+            name: ${options.service || 'denv-app'}-config
+      volumes:
+      - name: denv-secrets
+        emptyDir: {}
+`;
+    fs.writeFileSync(path.join(outputDir, "deployment.yaml"), deployment);
+
+    const service = `apiVersion: v1
+kind: Service
+metadata:
+  name: ${options.service || 'denv-app'}
+  namespace: ${options.namespace || 'default'}
+spec:
+  selector:
+    app: ${options.service || 'denv-app'}
+  ports:
+  - port: 80
+    targetPort: 8080
+  type: ClusterIP
+`;
+    fs.writeFileSync(path.join(outputDir, "service.yaml"), service);
+
+    const secret = `apiVersion: v1
+kind: Secret
+metadata:
+  name: ${options.service || 'denv-app'}-denv
+  namespace: ${options.namespace || 'default'}
+  annotations:
+    denv.project-id: "${config?.projectId || 'YOUR_PROJECT_ID'}"
+    denv.environment: "${options.env || 'production'}"
+type: Opaque
+stringData:
+  DENV_SERVER_URL: "https://denv.durgeshwant.com/api"
+`;
+    fs.writeFileSync(path.join(outputDir, "secret.yaml"), secret);
+
+    console.log(pc.green(`✓ Generated Kubernetes manifests in ${outputDir}/`));
+    console.log("  - deployment.yaml");
+    console.log("  - service.yaml");
+    console.log("  - secret.yaml");
+  });
+
+k8sCommand
+  .command("inject")
+  .description("Inject secrets into existing Kubernetes resources")
+  .option("-f, --file <file>", "Kubernetes manifest file")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "production")
+  .option("--output <file>", "Output file (default: stdout)")
+  .action(async (options) => {
+    if (!options.file) {
+      console.error(pc.red("✗ Please specify a manifest file with --file"));
+      process.exit(1);
+    }
+
+    if (!fs.existsSync(options.file)) {
+      console.error(pc.red(`✗ File not found: ${options.file}`));
+      process.exit(1);
+    }
+
+    const config = requireProjectConfig();
+    const projectId = config.projectId;
+    const environment = options.env || "production";
+
+    try {
+      const { getUsablePrivateKey } = await import("./src/utils/config");
+      const privateKey = getUsablePrivateKey();
+      const { apiFetch } = await import("./src/utils/api");
+      const { decryptAsymmetric, decryptSymmetric } = await import("./src/utils/crypto");
+
+      const [data, projectData, meData] = await Promise.all([
+        apiFetch(`/projects/${projectId}/secrets/pull?env=${environment}`),
+        apiFetch(`/projects/${projectId}/members`),
+        apiFetch('/auth/me')
+      ]);
+
+      const currentUserId = meData.user?.id;
+      const currentUserMember = projectData.members.find((m: any) => m.id === currentUserId);
+      const encryptedProjectKey = currentUserMember?.encryptedProjectKey ?? null;
+      const projectKey = encryptedProjectKey ? decryptAsymmetric(privateKey, encryptedProjectKey) : null;
+
+      const secrets: Record<string, string> = {};
+      for (const [key, secretEntry] of Object.entries(data.secrets)) {
+        if (typeof secretEntry === 'string') {
+          secrets[key] = secretEntry;
+          continue;
+        }
+        const secret = secretEntry as any;
+        const decryptedKey = secret.encryptedSecretKey
+          ? decryptAsymmetric(privateKey, secret.encryptedSecretKey)
+          : projectKey;
+        if (!decryptedKey) continue;
+        secrets[key] = decryptSymmetric(secret.encryptedValue, decryptedKey);
+      }
+
+      const manifestContent = fs.readFileSync(options.file, "utf8");
+      let modifiedManifest = manifestContent;
+
+      const secretYaml = `apiVersion: v1
+kind: Secret
+metadata:
+  name: denv-injected-secrets
+  namespace: default
+type: Opaque
+data:
+${Object.entries(secrets).map(([k, v]) => `  ${k}: ${Buffer.from(v).toString('base64')}`).join('\n')}
+`;
+      modifiedManifest += "\n---\n" + secretYaml;
+
+      if (options.output) {
+        fs.writeFileSync(options.output, modifiedManifest);
+        console.log(pc.green(`✓ Modified manifest written to ${options.output}`));
+      } else {
+        console.log(modifiedManifest);
+      }
+    } catch (err: any) {
+      console.error(pc.red(`✗ Failed to inject secrets: ${err.message}`));
+    }
   });
 
 // ─── Organization Commands ──────────────────────────────────────────────────────
@@ -1383,6 +1870,154 @@ program
       }
     }
   });
+
+const completionCommand = program
+  .command("completion")
+  .description("Shell completion commands");
+
+completionCommand
+  .command("install")
+  .description("Install shell completion for your shell")
+  .option("-s, --shell <shell>", "Shell type (bash, zsh, fish, powershell)", detectShell())
+  .action((options) => {
+    const shell = options.shell || detectShell();
+    const completionDir = path.join(os.homedir(), ".denv", "completions");
+    const sourceDir = path.join(__dirname, "src", "utils", "completions");
+
+    if (!fs.existsSync(completionDir)) {
+      fs.mkdirSync(completionDir, { recursive: true });
+    }
+
+    const completionFiles: Record<string, string> = {
+      bash: "bash.sh",
+      zsh: "zsh.sh",
+      fish: "fish.sh",
+      powershell: "powershell.ps1",
+    };
+
+    const fileName = completionFiles[shell];
+    if (!fileName) {
+      printError(`Unsupported shell: ${shell}`, "Supported: bash, zsh, fish, powershell");
+      process.exit(1);
+    }
+
+    const sourcePath = path.join(sourceDir, fileName);
+    const destPath = path.join(completionDir, fileName);
+
+    if (!fs.existsSync(sourcePath)) {
+      printError(`Completion file not found: ${sourcePath}`);
+      process.exit(1);
+    }
+
+    fs.copyFileSync(sourcePath, destPath);
+
+    if (shell === "bash") {
+      const bashrc = path.join(os.homedir(), ".bashrc");
+      const line = `[ -f "$HOME/.denv/completions/bash.sh" ] && source "$HOME/.denv/completions/bash.sh"`;
+      if (fs.existsSync(bashrc)) {
+        const content = fs.readFileSync(bashrc, "utf8");
+        if (!content.includes(".denv/completions/bash.sh")) {
+          fs.appendFileSync(bashrc, `\n${line}\n`);
+          console.log("Added completion to ~/.bashrc");
+        }
+      } else {
+        fs.writeFileSync(bashrc, `${line}\n`);
+        console.log("Created ~/.bashrc with completion");
+      }
+      console.log("Restart your shell or run: source ~/.bashrc");
+    } else if (shell === "zsh") {
+      const zshrc = path.join(os.homedir(), ".zshrc");
+      const line = `[ -f "$HOME/.denv/completions/zsh.sh" ] && source "$HOME/.denv/completions/zsh.sh"`;
+      if (fs.existsSync(zshrc)) {
+        const content = fs.readFileSync(zshrc, "utf8");
+        if (!content.includes(".denv/completions/zsh.sh")) {
+          fs.appendFileSync(zshrc, `\n${line}\n`);
+          console.log("Added completion to ~/.zshrc");
+        }
+      } else {
+        fs.writeFileSync(zshrc, `${line}\n`);
+        console.log("Created ~/.zshrc with completion");
+      }
+      console.log("Restart your shell or run: source ~/.zshrc");
+    } else if (shell === "fish") {
+      const fishDir = path.join(os.homedir(), ".config", "fish", "completions");
+      if (!fs.existsSync(fishDir)) {
+        fs.mkdirSync(fishDir, { recursive: true });
+      }
+      const dest = path.join(fishDir, "denv.fish");
+      fs.copyFileSync(sourcePath, dest);
+      console.log(`Installed fish completion to ${dest}`);
+    } else if (shell === "powershell") {
+      const profilePath = process.env.PROFILE || path.join(os.homedir(), "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1");
+      const profileDir = path.dirname(profilePath);
+      const line = `Invoke-Expression (Get-Content "$HOME\\.denv\\completions\\powershell.ps1" -Raw)`;
+      if (!fs.existsSync(profileDir)) {
+        fs.mkdirSync(profileDir, { recursive: true });
+      }
+      if (fs.existsSync(profilePath)) {
+        const content = fs.readFileSync(profilePath, "utf8");
+        if (!content.includes(".denv/completions/powershell.ps1")) {
+          fs.appendFileSync(profilePath, `\n${line}\n`);
+          console.log("Added completion to PowerShell profile");
+        }
+      } else {
+        fs.writeFileSync(profilePath, `${line}\n`);
+        console.log("Created PowerShell profile with completion");
+      }
+      console.log("Restart PowerShell or run: . $PROFILE");
+    }
+
+    console.log(pc.green(`✓ ${shell} completion installed`));
+  });
+
+completionCommand
+  .command("generate")
+  .description("Generate shell completion script")
+  .option("-s, --shell <shell>", "Shell type (bash, zsh, fish, powershell)", detectShell())
+  .option("-o, --output <file>", "Output file (default: stdout)")
+  .action((options) => {
+    const shell = options.shell || detectShell();
+    const sourceDir = path.join(__dirname, "src", "utils", "completions");
+
+    const completionFiles: Record<string, string> = {
+      bash: "bash.sh",
+      zsh: "zsh.sh",
+      fish: "fish.sh",
+      powershell: "powershell.ps1",
+    };
+
+    const fileName = completionFiles[shell];
+    if (!fileName) {
+      printError(`Unsupported shell: ${shell}`, "Supported: bash, zsh, fish, powershell");
+      process.exit(1);
+    }
+
+    const sourcePath = path.join(sourceDir, fileName);
+    if (!fs.existsSync(sourcePath)) {
+      printError(`Completion file not found: ${sourcePath}`);
+      process.exit(1);
+    }
+
+    const content = fs.readFileSync(sourcePath, "utf8");
+
+    if (options.output) {
+      fs.writeFileSync(options.output, content);
+      console.log(`Completion script written to ${options.output}`);
+    } else {
+      console.log(content);
+    }
+  });
+
+function detectShell(): string {
+  if (process.platform === "win32") {
+    return "powershell";
+  }
+  const shell = process.env.SHELL || "";
+  if (shell.includes("zsh")) return "zsh";
+  if (shell.includes("fish")) return "fish";
+  if (shell.includes("bash")) return "bash";
+  return "bash";
+}
 
 if (!process.argv.slice(2).length) {
   program.outputHelp();

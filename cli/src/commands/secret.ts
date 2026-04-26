@@ -104,7 +104,7 @@ export function buildSecretKeyGrants(
 
 export async function setSecretCommand(
   keyValuePair: string,
-  options: { env: string; readUsers?: string; writeUsers?: string }
+  options: { env: string; readUsers?: string; writeUsers?: string; dryRun?: boolean }
 ) {
   const config = requireProjectConfig();
   const projectId = config.projectId;
@@ -137,21 +137,33 @@ export async function setSecretCommand(
     const encryptedValue = encryptSymmetric(value, secretKey);
     const grants = buildSecretKeyGrants(members, secretKey, readUsers, writeUsers);
 
+    if (options.dryRun) {
+      console.log(pc.cyan("🔍 Dry-run mode - no changes will be made"));
+      console.log(`  Project: ${projectId}`);
+      console.log(`  Environment: ${environment}`);
+      console.log(`  Secret key: ${key}`);
+      console.log(`  Secret value: ${value.substring(0, 20)}${value.length > 20 ? "..." : ""}`);
+      console.log(`  Read access: ${readUsers ? Array.from(readUsers).join(", ") : "all members"}`);
+      console.log(`  Write access: ${writeUsers ? Array.from(writeUsers).join(", ") : "all members"}`);
+      console.log(`  Grants to create: ${grants.length}`);
+      return;
+    }
+
     await apiFetch(`/projects/${projectId}/secrets`, {
       method: "POST",
       body: JSON.stringify({ key, encryptedValue, environment, secretKeyGrants: grants }),
     });
 
-    console.log(` Secret '${key}' stored in '${environment}'`);
+    console.log(pc.green(`✓ Secret '${key}' stored in '${environment}'`));
   } catch (err: any) {
-    console.error(` Failed to store secret: ${err.message}`);
+    console.error(pc.red(`✗ Failed to store secret: ${err.message}`));
   }
 }
 
 
 export async function setOrganizationSecretCommand(
   keyValuePair: string,
-  options: { org: string; env: string; project?: string; readUsers?: string; writeUsers?: string }
+  options: { org: string; env: string; project?: string; readUsers?: string; writeUsers?: string; dryRun?: boolean }
 ) {
   // Fix: split on first '=' only
   const firstEq = keyValuePair.indexOf('=');
@@ -194,20 +206,33 @@ export async function setOrganizationSecretCommand(
     const encryptedValue = encryptSymmetric(value, secretKey);
     const grants = buildSecretKeyGrants(members, secretKey, readUsers, writeUsers);
 
+    if (options.dryRun) {
+      console.log(pc.cyan("🔍 Dry-run mode - no changes will be made"));
+      console.log(`  Organization: ${options.org}`);
+      console.log(`  Project: ${projectId}`);
+      console.log(`  Environment: ${environment}`);
+      console.log(`  Secret key: ${key}`);
+      console.log(`  Secret value: ${value.substring(0, 20)}${value.length > 20 ? "..." : ""}`);
+      console.log(`  Read access: ${readUsers ? Array.from(readUsers).join(", ") : "all members"}`);
+      console.log(`  Write access: ${writeUsers ? Array.from(writeUsers).join(", ") : "all members"}`);
+      console.log(`  Grants to create: ${grants.length}`);
+      return;
+    }
+
     await apiFetch(`/projects/${projectId}/secrets`, {
       method: "POST",
       body: JSON.stringify({ key, encryptedValue, environment, secretKeyGrants: grants }),
     });
-    console.log(` Secret '${key}' stored in project '${projectId}' environment '${environment}'`);
+    console.log(pc.green(`✓ Secret '${key}' stored in project '${projectId}' environment '${environment}'`));
   } catch (err: any) {
-    console.error(` Failed to store secret: ${err.message}`);
+    console.error(pc.red(`✗ Failed to store secret: ${err.message}`));
   }
 }
 
 
 export async function updateSecretPermissionsCommand(
   key: string,
-  options: { env: string; readUsers?: string; writeUsers?: string }
+  options: { env: string; readUsers?: string; writeUsers?: string; dryRun?: boolean }
 ) {
   const config = requireProjectConfig();
   const projectId = config.projectId;
@@ -253,6 +278,17 @@ export async function updateSecretPermissionsCommand(
     const encryptedValue = encryptSymmetric(plaintext, newSecretKey);
     const secretKeyGrants = buildSecretKeyGrants(projectData.members, newSecretKey, readUsers, writeUsers);
 
+    if (options.dryRun) {
+      console.log(pc.cyan("🔍 Dry-run mode - no changes will be made"));
+      console.log(`  Project: ${projectId}`);
+      console.log(`  Environment: ${environment}`);
+      console.log(`  Secret key: ${key}`);
+      console.log(`  Read access: ${readUsers ? Array.from(readUsers).join(", ") : "all members"}`);
+      console.log(`  Write access: ${writeUsers ? Array.from(writeUsers).join(", ") : "all members"}`);
+      console.log(`  Grants to update: ${secretKeyGrants.length}`);
+      return;
+    }
+
     await apiFetch(`/projects/${projectId}/secrets`, {
       method: "POST",
       body: JSON.stringify({
@@ -263,19 +299,45 @@ export async function updateSecretPermissionsCommand(
       }),
     });
 
-    console.log(` Updated permissions for secret '${key}' in '${environment}'`);
+    console.log(pc.green(`✓ Updated permissions for secret '${key}' in '${environment}'`));
   } catch (err: any) {
-    console.error(` Failed to update secret permissions: ${err.message}`);
+    console.error(pc.red(`✗ Failed to update secret permissions: ${err.message}`));
   }
 }
 
 
-export async function pullSecretsCommand(options: { env: string }) {
+export async function pullSecretsCommand(options: { env: string; dryRun?: boolean; offline?: boolean }) {
   const config = requireProjectConfig();
   const projectId = config.projectId;
-  const privateKey = getUsablePrivateKey();
   const environment = options.env || "dev";
   assertEnvironment(environment);
+
+  if (options.offline) {
+    const { loadSecretCache } = await import("../utils/secretCache");
+    const cache = loadSecretCache(projectId, environment);
+    if (!cache) {
+      console.error(pc.red("✗ No cached secrets found. Run 'denv secret cache --save' first."));
+      process.exit(1);
+    }
+
+    if (options.dryRun) {
+      console.log(pc.cyan("🔍 Offline dry-run mode"));
+      console.log(`  Using cached secrets for ${projectId}/${environment}`);
+      console.log(`  Secrets: ${Object.keys(cache.secrets).join(", ")}`);
+      return;
+    }
+
+    let envContent = "";
+    for (const [key, value] of Object.entries(cache.secrets)) {
+      const safeValue = (value as string).includes('\n') ? JSON.stringify(value) : value;
+      envContent += `${key}=${safeValue}\n`;
+    }
+    fs.writeFileSync(".env", envContent, { mode: 0o600 });
+    console.log(pc.green(`✓ .env written from cache for '${environment}' (${Object.keys(cache.secrets).length} secret(s))`));
+    return;
+  }
+
+  const privateKey = getUsablePrivateKey();
 
   try {
     // GET /projects/:id/secrets/pull returns { secrets: Record<key, SecretEntry | string> }
@@ -311,8 +373,24 @@ export async function pullSecretsCommand(options: { env: string }) {
       envContent += `${key}=${safeValue}\n`;
     }
 
+    if (options.dryRun) {
+      console.log(pc.cyan("🔍 Dry-run mode - no file will be written"));
+      console.log(`  Project: ${projectId}`);
+      console.log(`  Environment: ${environment}`);
+      console.log(`  Secrets to pull: ${Object.keys(data.secrets).length}`);
+      console.log("\n  Preview (first 10 secrets):");
+      const keys = Object.keys(data.secrets).slice(0, 10);
+      for (const key of keys) {
+        console.log(`    ${key}=<decrypted>`);
+      }
+      if (Object.keys(data.secrets).length > 10) {
+        console.log(`    ... and ${Object.keys(data.secrets).length - 10} more`);
+      }
+      return;
+    }
+
     fs.writeFileSync(".env", envContent, { mode: 0o600 });
-    console.log(` .env written for '${environment}' (${Object.keys(data.secrets).length} secret(s))`);
+    console.log(pc.green(`✓ .env written for '${environment}' (${Object.keys(data.secrets).length} secret(s))`));
   } catch (err: any) {
     if (err.isIPAllowlistError) {
       console.log();
@@ -330,7 +408,7 @@ export async function pullSecretsCommand(options: { env: string }) {
 }
 
 
-export async function migrateLegacySecretsCommand(options: { env?: string; all?: boolean }) {
+export async function migrateLegacySecretsCommand(options: { env?: string; all?: boolean; dryRun?: boolean }) {
   const config = requireProjectConfig();
   const projectId = config.projectId;
   const privateKey = getUsablePrivateKey();
@@ -382,6 +460,12 @@ export async function migrateLegacySecretsCommand(options: { env?: string; all?:
         const encryptedValue = encryptSymmetric(plaintext, secretKey);
         const secretKeyGrants = buildSecretKeyGrants(projectData.members, secretKey, null, null);
 
+        if (options.dryRun) {
+          console.log(pc.cyan(`  [DRY-RUN] Would migrate: ${key} in ${environment}`));
+          migratedCount += 1;
+          continue;
+        }
+
         await apiFetch(`/projects/${projectId}/secrets`, {
           method: "POST",
           body: JSON.stringify({
@@ -396,7 +480,11 @@ export async function migrateLegacySecretsCommand(options: { env?: string; all?:
       }
     }
 
-    console.log(` Migrated ${migratedCount} legacy secret(s) to per-secret grant mode.`);
+    if (options.dryRun) {
+      console.log(pc.cyan(`\n🔍 Dry-run mode - ${migratedCount} secret(s) would be migrated`));
+    } else {
+      console.log(pc.green(`✓ Migrated ${migratedCount} legacy secret(s) to per-secret grant mode.`));
+    }
   } catch (err: any) {
     console.error(` Failed to migrate legacy secrets: ${err.message}`);
   }

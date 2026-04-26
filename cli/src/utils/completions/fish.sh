@@ -1,0 +1,50 @@
+# denv fish completion
+
+complete -c denv -f -n '__fish_use_subcommand' -a 'login' -d 'Authenticate with DenV'
+complete -c denv -f -n '__fish_use_subcommand' -a 'init' -d 'Initialize local workspace'
+complete -c denv -f -n '__fish_use_subcommand' -a 'status' -d 'Show workspace status'
+complete -c denv -f -n '__fish_use_subcommand' -a 'use' -d 'Link project to current directory'
+complete -c denv -f -n '__fish_use_subcommand' -a 'logout' -d 'Log out of DenV'
+complete -c denv -f -n '__fish_use_subcommand' -a 'context' -d 'Manage project contexts'
+complete -c denv -f -n '__fish_use_subcommand' -a 'secret' -d 'Manage secrets'
+complete -c denv -f -n '__fish_use_subcommand' -a 'project' -d 'Manage projects'
+complete -c denv -f -n '__fish_use_subcommand' -a 'run' -d 'Run command with secrets'
+complete -c denv -f -n '__fish_use_subcommand' -a 'docker' -d 'Docker integration'
+complete -c denv -f -n '__fish_use_subcommand' -a 'kubernetes' -d 'Kubernetes integration'
+complete -c denv -f -n '__fish_use_subcommand' -a 'completion' -d 'Shell completion'
+
+complete -c denv -f -n '__fish_seen_subcommand_from secret' -a 'set' -d 'Set a secret'
+complete -c denv -f -n '__fish_seen_subcommand_from secret' -a 'get' -d 'Get a secret'
+complete -c denv -f -n '__fish_seen_subcommand_from secret' -a 'list' -d 'List secrets'
+complete -c denv -f -n '__fish_seen_subcommand_from secret' -a 'pull' -d 'Pull secrets to .env'
+complete -c denv -f -n '__fish_seen_subcommand_from secret' -a 'push' -d 'Push .env to DenV'
+complete -c denv -f -n '__fish_seen_subcommand_from secret' -a 'delete' -d 'Delete a secret'
+complete -c denv -f -n '__fish_seen_subcommand_from secret' -a 'versions' -d 'Show secret versions'
+complete -c denv -f -n '__fish_seen_subcommand_from secret' -a 'rollback' -d 'Rollback secret version'
+complete -c denv -f -n '__fish_seen_subcommand_from secret' -a 'migrate' -d 'Migrate legacy secrets'
+
+complete -c denv -f -n '__fish_seen_subcommand_from project' -a 'create' -d 'Create a new project'
+complete -c denv -f -n '__fish_seen_subcommand_from project' -a 'add-member' -d 'Add project member'
+complete -c denv -f -n '__fish_seen_subcommand_from project' -a 'revoke-member' -d 'Revoke member access'
+
+complete -c denv -f -n '__fish_seen_subcommand_from docker' -a 'build' -d 'Build Docker image with secrets'
+complete -c denv -f -n '__fish_seen_subcommand_from docker' -a 'run' -d 'Run container with secrets'
+complete -c denv -f -n '__fish_seen_subcommand_from docker' -a 'compose' -d 'Generate docker-compose with secrets'
+complete -c denv -f -n '__fish_seen_subcommand_from docker' -a 'manifest' -d 'Generate Dockerfile template'
+
+complete -c denv -f -n '__fish_seen_subcommand_from kubernetes' -a 'manifest' -d 'Generate Kubernetes manifests'
+complete -c denv -f -n '__fish_seen_subcommand_from kubernetes' -a 'inject' -d 'Inject secrets into pod'
+
+complete -c denv -f -n '__fish_seen_subcommand_from context' -a 'list' -d 'List linked projects'
+complete -c denv -f -n '__fish_seen_subcommand_from context' -a 'set' -d 'Set current project'
+complete -c denv -f -n '__fish_seen_subcommand_from context' -a 'remove' -d 'Remove linked project'
+complete -c denv -f -n '__fish_seen_subcommand_from context' -a 'env' -d 'Set default environment'
+
+complete -c denv -f -n '__fish_seen_subcommand_from completion' -a 'install' -d 'Install completion to shell'
+complete -c denv -f -n '__fish_seen_subcommand_from completion' -a 'generate' -d 'Generate completion script'
+
+complete -c denv -l env -r -f -a 'development staging production' -d 'Environment'
+complete -c denv -l project -r -f -d 'Project ID or key'
+complete -c denv -l dry-run -f -d 'Dry run mode'
+complete -c denv -l offline -f -d 'Use offline cache'
+complete -c denv -l help -f -d 'Show help'
