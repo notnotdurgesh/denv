@@ -110,6 +110,7 @@ export const deleteOrg = async (req: any, res: Response) => {
     }
 
     await query('DELETE FROM organizations WHERE id = $1', [id]);
+    logAudit(req.user.id, id, 'org_delete', { orgId: id });
     logger.info({ userId: req.user.id, orgId: id }, 'Organization deleted');
     res.json({ success: true });
   } catch (err: any) {
@@ -231,6 +232,7 @@ export const addMember = async (req: any, res: Response) => {
       'INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role',
       [orgId, userId, finalRole]
     );
+    logAudit(req.user.id, orgId, 'org_member_add', { targetUserId: userId, role: finalRole });
     logger.info({ adminId: req.user.id, orgId, targetUserId: userId, role: finalRole }, 'Org member added/updated');
     res.json({ success: true });
   } catch (err: any) {
@@ -252,6 +254,8 @@ export const removeMember = async (req: any, res: Response) => {
       'DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2',
       [orgId, userId]
     );
+    logAudit(req.user.id, orgId, 'org_member_remove', { targetUserId: userId });
+    logger.info({ adminId: req.user.id, orgId, targetUserId: userId }, 'Org member removed');
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err: err.message, orgId, userId }, 'Failed to remove org member');

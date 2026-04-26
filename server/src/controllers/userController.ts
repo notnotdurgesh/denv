@@ -72,6 +72,7 @@ export const createUser = async (req: any, res: Response) => {
       [email, name, password_hash, isAdmin || false, publicKey, encryptedPrivateKey],
     );
     const user = result.rows[0];
+    logAudit(req.user.id, null, 'user_create', { targetUserId: user.id, email, isAdmin: isAdmin || false });
     logger.info(
       { adminId: req.user.id, userId: user.id },
       "User created successfully",

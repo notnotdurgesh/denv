@@ -4,7 +4,7 @@
  */
 
 import type { Request, Response } from 'express';
-import { query } from '../db/db';
+import { query, logAudit } from '../db/db';
 import logger from '../utils/logger';
 import {
   sendEmail,
@@ -64,6 +64,7 @@ export async function sendInvitation(req: Request, res: Response) {
       );
 
       if (result.success) {
+        logAudit(userId, orgId, 'invitation_send', { invitationId, email, role, userExists: true });
         logger.info({ inviterId: userId, toEmail: email, orgId, invitationId }, 'Team invitation sent');
         return res.json({
           success: true,
@@ -99,6 +100,7 @@ export async function sendInvitation(req: Request, res: Response) {
       );
 
       if (result.success) {
+        logAudit(userId, orgId, 'invitation_send', { invitationId, email, role, userExists: false });
         logger.info({ inviterId: userId, toEmail: email, orgId, invitationId }, 'Sign-up invitation sent');
         return res.json({
           success: true,
@@ -260,6 +262,7 @@ export async function acceptInvitation(req: Request, res: Response) {
       [invitation.id]
     );
 
+    logAudit(userId, invitation.org_id, 'invitation_accept', { invitationId: invitation.id, role: invitation.role });
     logger.info({ userId, invitationId: invitation.id, orgId: invitation.org_id }, 'Invitation accepted');
 
     return res.json({
@@ -323,6 +326,7 @@ export async function acceptInvitationByToken(req: Request, res: Response) {
       [invitation.id]
     );
 
+    logAudit(userId, invitation.org_id, 'invitation_accept', { invitationId: invitation.id, role: invitation.role, method: 'token' });
     logger.info({ userId, invitationId: invitation.id, orgId: invitation.org_id }, 'Invitation accepted by token');
 
     return res.json({
@@ -377,6 +381,7 @@ export async function declineInvitation(req: Request, res: Response) {
       [invitation.id]
     );
 
+    logAudit(userId, invitation.org_id, 'invitation_decline', { invitationId: invitation.id });
     logger.info({ userId, invitationId: invitation.id, orgId: invitation.org_id }, 'Invitation declined');
 
     return res.json({

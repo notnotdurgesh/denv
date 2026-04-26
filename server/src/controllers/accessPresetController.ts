@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { query, withTransaction } from '../db/db';
+import { query, withTransaction, logAudit } from '../db/db';
 import logger from '../utils/logger';
 
 // GET /access-presets — any authenticated user may read presets
@@ -32,6 +32,7 @@ export const createPreset = async (req: any, res: Response) => {
       'INSERT INTO access_presets (name, environments, description) VALUES ($1, $2, $3) RETURNING *',
       [name, environments, description || null]
     );
+    logAudit(req.user.id, null, 'access_preset_create', { presetId: result.rows[0].id, name, environments });
     logger.info({ userId: req.user?.id, presetName: name }, 'Access preset created');
     res.status(201).json({ preset: result.rows[0] });
   } catch (err: any) {
@@ -47,6 +48,7 @@ export const deletePreset = async (req: any, res: Response) => {
   try {
     const result = await query('DELETE FROM access_presets WHERE id = $1 RETURNING name', [id]);
     if (result.rowCount === 0) return res.status(404).json({ error: 'Preset not found.' });
+    logAudit(req.user.id, null, 'access_preset_delete', { presetId: id, name: result.rows[0].name });
     logger.info({ userId: req.user?.id, presetId: id, presetName: result.rows[0].name }, 'Access preset deleted');
     res.json({ success: true });
   } catch (err: any) {

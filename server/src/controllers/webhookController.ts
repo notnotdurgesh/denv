@@ -1,5 +1,5 @@
 import type { Response } from 'express';
-import { query } from '../db/db';
+import { query, logAudit } from '../db/db';
 import logger from '../utils/logger';
 
 // Allowlist of safe webhook URL schemes — validated at add-time, not just at fire-time.
@@ -64,6 +64,7 @@ export const addWebhook = async (req: any, res: Response) => {
       [projectId, url]
     );
 
+    logAudit(req.user.id, projectId, 'webhook_add', { webhookId: result.rows[0].id, url });
     logger.info({ userId: req.user?.id, projectId, webhookId: result.rows[0].id }, 'Webhook added');
     res.json({ success: true, webhookId: result.rows[0].id });
   } catch (err: any) {

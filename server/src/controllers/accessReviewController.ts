@@ -93,6 +93,7 @@ export const createAccessReview = async (req: any, res: Response) => {
       [projectId, name, description || null, reviewType || 'quarterly', environments || ['dev', 'staging', 'prod'], reviewerIds || [], req.user.id]
     );
 
+    logAudit(req.user.id, projectId, 'access_review_create', { reviewId: result.rows[0].id, name, reviewType });
     logger.info({ userId: req.user.id, projectId, reviewId: result.rows[0].id }, 'Access review created');
 
     res.status(201).json({ review: result.rows[0] });

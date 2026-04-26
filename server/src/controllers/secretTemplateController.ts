@@ -1,4 +1,4 @@
-import { query } from '../db/db';
+import { query, logAudit } from '../db/db';
 import logger from '../utils/logger';
 import type { Response } from 'express';
 
@@ -194,6 +194,7 @@ export const createSecretTemplate = async (req: any, res: Response) => {
       [projectId, name, description || null, JSON.stringify(template_data), req.user.id]
     );
 
+    logAudit(req.user.id, projectId, 'secret_template_create', { templateId: result.rows[0].id, name });
     logger.info({ userId: req.user.id, projectId, templateName: name }, 'Secret template created');
 
     res.status(201).json({ template: result.rows[0] });
@@ -236,6 +237,7 @@ export const deleteSecretTemplate = async (req: any, res: Response) => {
 
     await query('DELETE FROM secret_templates WHERE id = $1 AND project_id = $2', [id, projectId]);
 
+    logAudit(req.user.id, projectId, 'secret_template_delete', { templateId: id });
     logger.info({ userId: req.user.id, projectId, templateId: id }, 'Secret template deleted');
 
     res.json({ success: true });

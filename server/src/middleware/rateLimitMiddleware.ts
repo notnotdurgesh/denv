@@ -107,6 +107,7 @@ export const secretUpsertRateLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     const userId = (req as any).user?.id || req.ip;
     const projectId = req.params.projectId || 'unknown';
@@ -138,6 +139,7 @@ export const secretDeleteRateLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     const userId = (req as any).user?.id || req.ip;
     const projectId = req.params.projectId || 'unknown';
@@ -169,6 +171,7 @@ export const secretApprovalRateLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     const userId = (req as any).user?.id || req.ip;
     const projectId = req.params.projectId || 'unknown';
@@ -200,6 +203,7 @@ export const bulkOperationRateLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     const userId = (req as any).user?.id || req.ip;
     const projectId = req.params.projectId || 'unknown';
@@ -231,6 +235,7 @@ export const memberManagementRateLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     const userId = (req as any).user?.id || req.ip;
     const projectId = req.params.projectId || 'unknown';
@@ -262,6 +267,7 @@ export const ipAllowlistRateLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     const userId = (req as any).user?.id || req.ip;
     const projectId = req.params.projectId || 'unknown';

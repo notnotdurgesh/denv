@@ -76,6 +76,7 @@ export const register = async (req: Request, res: Response) => {
 
       logger.info({ userId: user.id }, 'First admin registered successfully');
       capture(user.id, 'user_registered', { is_admin: isAdmin });
+      logAudit(user.id, null, 'user_register', { email, isAdmin });
 
       // Check for pending invitation if token provided
       let pendingInvitation = null;
@@ -331,6 +332,7 @@ export const setupMfa = async (req: any, res: Response) => {
     
     // Store secret temporarily (mfa_enabled remains false until verified)
     await query('UPDATE users SET totp_secret = $1 WHERE id = $2', [secret, req.user.id]);
+    logAudit(req.user.id, null, 'mfa_setup_initiated', { userId: req.user.id });
 
     const qrCodeImage = await qrcode.toDataURL(otpauthUrl);
     res.json({ secret, qrCodeImage });
