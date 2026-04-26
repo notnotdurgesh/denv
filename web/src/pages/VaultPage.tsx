@@ -1,8 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../api/client';
 import { 
   Briefcase, FileText, Download, Eye, EyeOff, 
-  ShieldCheck, 
   Search, Loader2, Info, Lock
 } from 'lucide-react';
 import { Card } from '@/components/ui/card';
@@ -21,29 +20,60 @@ export default function VaultPage() {
   const [search, setSearch] = useState('');
   const [revealed, setRevealed] = useState<Record<string, string | null>>({});
   const [viewing, setViewing] = useState<string | null>(null);
+  
+  // Track in-flight requests to prevent duplicates
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const isFetchingRef = useRef(false);
 
   const { page, pageSize, setPage, setPageSize, reset } = usePagination({ initialPageSize: 20 });
 
   const loadAssets = useCallback(async () => {
+    // Prevent duplicate concurrent requests
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+    
+    // Cancel any in-flight request
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    abortControllerRef.current = new AbortController();
+    
     setLoading(true);
     try {
       const data = await api.listMyAssets(page, pageSize);
       setAssets(data.assets || []);
       setTotal(data.total ?? (data.assets?.length ?? 0));
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      if (err.name !== 'AbortError') {
+        console.error(err);
+      }
     } finally {
       setLoading(false);
+      isFetchingRef.current = false;
     }
   }, [page, pageSize]);
 
   useEffect(() => {
     loadAssets();
+    
+    // Cleanup on unmount
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
   }, [loadAssets]);
 
-  // Reset to page 1 when search changes (client-side filter)
+  // Reset to page 1 when search changes (client-side filter) - use ref to prevent double reset
+  const hasResetRef = useRef(false);
   useEffect(() => {
-    reset();
+    if (!hasResetRef.current) {
+      hasResetRef.current = true;
+      reset();
+    }
+    return () => {
+      hasResetRef.current = false;
+    };
   }, [search]);  
 
   const handleView = async (id: string) => {
@@ -111,15 +141,6 @@ export default function VaultPage() {
             <div className="h-12 w-12 rounded-xl bg-primary/5 text-primary flex items-center justify-center">
                <Briefcase className="size-6" />
             </div>
-         </Card>
-         <Card className="p-6 rounded-2xl bg-card border-border flex items-center justify-between group shadow-sm">
-            <div>
-               <p className="text-xs uppercase tracking-widest text-muted-foreground font-bold mb-1">Security Status</p>
-               <h4 className="text-3xl font-bold tracking-tight text-emerald-500">Protected</h4>
-            </div>
-             <div className="h-12 w-12 rounded-xl bg-emerald-500/5 text-emerald-500 flex items-center justify-center">
-                <ShieldCheck className="size-6" />
-             </div>
          </Card>
       </div>
 

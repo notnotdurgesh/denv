@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import logger from '../utils/logger';
 import { getSession } from '../utils/sessionManager';
+import { query } from '../db/db';
 
 const SESSION_COOKIE = 'denv_session';
 
@@ -59,4 +60,33 @@ export const requireAdmin = (req: any, res: Response, next: NextFunction) => {
     return res.status(403).json({ error: 'Admin access required.' });
   }
   next();
+};
+
+// Middleware to check if user is org admin/owner OR platform admin
+export const requireOrgAdmin = async (req: any, res: Response, next: NextFunction) => {
+  try {
+    // Platform admins can always access
+    if (req.user?.is_platform_admin) {
+      return next();
+    }
+    
+    // Check if user is admin/owner of any org
+    const result = await query(
+      `SELECT 1 FROM organization_members WHERE user_id = $1 AND role IN ('admin', 'owner') LIMIT 1`,
+      [req.user?.id]
+    );
+    
+    if (result.rows.length === 0) {
+      logger.warn({ userId: req.user?.id, path: req.path }, 'Org admin access requirement failed');
+      return res.status(403).json({ 
+        error: 'Access denied',
+        message: 'Only organization administrators can access this resource'
+      });
+    }
+    
+    next();
+  } catch (err) {
+    logger.error({ err, userId: req.user?.id }, 'Org admin check failed');
+    return res.status(500).json({ error: 'Internal server error.' });
+  }
 };

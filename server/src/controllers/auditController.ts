@@ -5,9 +5,20 @@ import logger from '../utils/logger';
 // MAX_AUDIT_LIMIT: caps ?limit= to prevent full-table dumps via a single request.
 const MAX_AUDIT_LIMIT = 500;
 
+// Helper: Get user's admin orgs (where they are admin or owner)
+async function getUserAdminOrgs(userId: string): Promise<string[]> {
+  const result = await query(
+    `SELECT org_id FROM organization_members WHERE user_id = $1 AND role IN ('admin', 'owner')`,
+    [userId]
+  );
+  return result.rows.map(r => r.org_id);
+}
+
 // GET /audit-logs — Universal forensic stream with advanced filtering
+// RBAC: Only org admins/owners can view audit logs for their org
+// Server auto-determines org from user's admin memberships
 export const listAuditLogs = async (req: any, res: Response) => {
-  const { projectId, userId, action } = req.query;
+  const { projectId, userId, action, search } = req.query;
 
   // Clamp limit to MAX_AUDIT_LIMIT; default 100. No uncapped dumps.
   const rawLimit = Number(req.query.limit ?? 100);
@@ -16,9 +27,28 @@ export const listAuditLogs = async (req: any, res: Response) => {
   const offset = isNaN(rawOffset) || rawOffset < 0 ? 0 : rawOffset;
 
   try {
+    // Get orgs where user is admin/owner
+    const adminOrgs = await getUserAdminOrgs(req.user.id);
+    
+    // Platform admins can view all logs, regular users must be org admins
+    if (!req.user.is_platform_admin && adminOrgs.length === 0) {
+      return res.status(403).json({ 
+        error: 'Access denied',
+        message: 'Only organization administrators can view audit logs'
+      });
+    }
+
     // Build WHERE clause with properly parameterized placeholders ($1, $2, ...)
     const whereParams: any[] = [];
     let whereClause = 'WHERE 1=1';
+
+    // For non-platform-admins, restrict to their admin orgs only
+    if (!req.user.is_platform_admin) {
+      whereParams.push(adminOrgs);
+      whereClause += ` AND (p.org_id = ANY($${whereParams.length}::uuid[]) OR (al.project_id IS NULL AND al.user_id IN (
+        SELECT user_id FROM organization_members WHERE org_id = ANY($${whereParams.length}::uuid[])
+      )))`;
+    }
 
     if (projectId) {
       whereParams.push(projectId);
@@ -34,17 +64,16 @@ export const listAuditLogs = async (req: any, res: Response) => {
       whereParams.push(action);
       whereClause += ` AND al.action = $${whereParams.length}`;
     }
-
-    // RBAC: Non-admins can only see logs for projects they are members of.
-    // MED-01 FIX: Wrap the OR clause in explicit parentheses to ensure correct operator
-    // precedence. Without parentheses, the AND inside binds incorrectly with the outer OR,
-    // potentially surfacing system-level logs (project_id IS NULL) to non-admins.
-    if (!req.user.is_platform_admin) {
-      whereParams.push(req.user.id);
-      const p = whereParams.length;
+    
+    // Server-side search across actor name, email, details, and metadata
+    if (search && search.trim()) {
+      whereParams.push(`%${search.trim()}%`);
+      const searchIdx = whereParams.length;
       whereClause += ` AND (
-        al.project_id IN (SELECT project_id FROM project_members WHERE user_id = $${p})
-        OR (al.project_id IS NULL AND al.user_id = $${p})
+        u.name ILIKE $${searchIdx} OR 
+        u.email ILIKE $${searchIdx} OR 
+        al.details ILIKE $${searchIdx} OR 
+        al.metadata::text ILIKE $${searchIdx}
       )`;
     }
 
@@ -61,9 +90,8 @@ export const listAuditLogs = async (req: any, res: Response) => {
 
     // Data query: append limit and offset as the next two params
     const dataParams = [...whereParams, limit, offset];
-    // limitIdx and offsetIdx are 1-based PostgreSQL param positions ($N)
-    const limitIdx = dataParams.length - 1;   // position of limit  (e.g. $3)
-    const offsetIdx = dataParams.length;       // position of offset (e.g. $4)
+    const limitIdx = dataParams.length - 1;
+    const offsetIdx = dataParams.length;
 
     const dataSql = `
       SELECT
@@ -74,7 +102,13 @@ export const listAuditLogs = async (req: any, res: Response) => {
         al.created_at,
         u.name  AS actor_name,
         u.email AS actor_email,
-        p.name  AS project_name
+        p.name  AS project_name,
+        p.org_id AS org_id,
+        COALESCE(
+          al.metadata->>'targetUserName',
+          (SELECT name FROM users WHERE id = (al.metadata->>'targetUserId')::uuid),
+          NULL
+        ) AS target_user_name
       FROM audit_logs al
       LEFT JOIN users u ON u.id = al.user_id
       LEFT JOIN projects p ON p.id = al.project_id
@@ -85,12 +119,17 @@ export const listAuditLogs = async (req: any, res: Response) => {
 
     const result = await query(dataSql, dataParams);
 
-    // MED-NEW-01 FIX: Strip actor_email from audit log responses for non-platform-admins.
-    // Exposing every actor's email to all project members is a PII leak.
+    // Map snake_case to camelCase and strip PII for non-platform-admins
     const logs = result.rows.map((row: any) => {
-      if (req.user.is_platform_admin) return row;
-      const { actor_email, ...safeRow } = row;
-      return safeRow;
+      const { target_user_name, actor_email, ...rest } = row;
+      const mapped = {
+        ...rest,
+        targetUserName: target_user_name,
+      };
+      if (req.user.is_platform_admin) {
+        return { ...mapped, actor_email };
+      }
+      return mapped;
     });
 
     res.json({ logs, limit, offset, total, count: logs.length });
@@ -101,22 +140,38 @@ export const listAuditLogs = async (req: any, res: Response) => {
 };
 
 // GET /audit-logs/stats — Quick overview for the dashboard
+// RBAC: Only org admins/owners can view audit stats
 export const getAuditStats = async (req: any, res: Response) => {
   try {
+    // Get orgs where user is admin/owner
+    const adminOrgs = await getUserAdminOrgs(req.user.id);
+    
+    // Platform admins can view all stats, regular users must be org admins
+    if (!req.user.is_platform_admin && adminOrgs.length === 0) {
+      return res.status(403).json({ 
+        error: 'Access denied',
+        message: 'Only organization administrators can view audit statistics'
+      });
+    }
+
     let sqlQuery = `
       SELECT
         COUNT(*) AS total,
-        COUNT(*) FILTER (WHERE action LIKE 'secret_read%')  AS reads,
-        COUNT(*) FILTER (WHERE action LIKE 'secret_write%') AS writes,
-        COUNT(*) FILTER (WHERE created_at > now() - interval '24 hours') AS last_24h
-      FROM audit_logs
+        COUNT(*) FILTER (WHERE al.action LIKE 'secret_read%')  AS reads,
+        COUNT(*) FILTER (WHERE al.action LIKE 'secret_write%') AS writes,
+        COUNT(*) FILTER (WHERE al.created_at > now() - interval '24 hours') AS last_24h
+      FROM audit_logs al
+      LEFT JOIN projects p ON p.id = al.project_id
       WHERE 1=1
     `;
     const params: any[] = [];
 
+    // For non-platform-admins, restrict to their admin orgs
     if (!req.user.is_platform_admin) {
-      params.push(req.user.id);
-      sqlQuery += ` AND project_id IN (SELECT project_id FROM project_members WHERE user_id = $1)`;
+      params.push(adminOrgs);
+      sqlQuery += ` AND (p.org_id = ANY($${params.length}::uuid[]) OR (al.project_id IS NULL AND al.user_id IN (
+        SELECT user_id FROM organization_members WHERE org_id = ANY($${params.length}::uuid[])
+      )))`;
     }
 
     const result = await query(sqlQuery, params);

@@ -52,7 +52,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const data = await api.me();
       const userObj = data.user;
-      const storedPrivKey = await keyStore.get('privateKey');
+      // Use user-scoped key to prevent key collisions between users
+      const storedPrivKey = await keyStore.get(`privateKey:${userObj.id}`);
       if (storedPrivKey) {
         userObj.privateKey = storedPrivKey;
       }
@@ -66,8 +67,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         err?.message?.toLowerCase().includes('session expired');
       if (isAuthError) {
         setUser(null);
-        await keyStore.clear();
-        // Clear all cached data on logout
+        // Only clear the specific user's key, not all keys
+        // This allows multiple users on the same system
         queryCache.clear();
       }
     }
@@ -78,19 +79,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const login = async (userObj: User) => {
-    if (userObj.privateKey) {
-      await keyStore.set('privateKey', userObj.privateKey);
+    if (userObj.privateKey && userObj.id) {
+      // Use user-scoped key to prevent collisions between multiple users
+      await keyStore.set(`privateKey:${userObj.id}`, userObj.privateKey);
     }
     setUser(userObj);
     queryCache.set(queryKeys.user(userObj.id), userObj);
   };
 
   const logout = async () => {
+    const userId = user?.id;
     try {
       await api.logout();
     } finally {
-      await keyStore.clear();
+      // Only delete the current user's key, not all keys
+      // This allows multiple users to use the same system
+      if (userId) {
+        await keyStore.delete(`privateKey:${userId}`);
+      }
       setUser(null);
+      setPendingInvitationState(null);
       // Clear all cached data on logout
       queryCache.clear();
     }

@@ -141,9 +141,48 @@ const migrations: Migration[] = [
       logger.info('Migration 6: Dropped message column from invitations table');
     },
   },
+  {
+    version: 7,
+    name: 'add_cancelled_to_invitations',
+    up: async () => {
+      // Add cancelled_at column
+      await query(`ALTER TABLE invitations ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ`);
+      
+      // Update status constraint to include 'cancelled'
+      // Note: PostgreSQL doesn't allow ALTER TYPE with ADD VALUE in transaction, 
+      // so we use a workaround by recreating the constraint
+      await query(`
+        ALTER TABLE invitations 
+        DROP CONSTRAINT IF EXISTS invitations_status_check
+      `);
+      await query(`
+        ALTER TABLE invitations 
+        ADD CONSTRAINT invitations_status_check 
+        CHECK (status IN ('pending', 'accepted', 'declined', 'expired', 'cancelled'))
+      `);
+      
+      logger.info('Migration 7: Added cancelled_at column and cancelled status to invitations');
+    },
+    down: async () => {
+      await query(`ALTER TABLE invitations DROP COLUMN IF EXISTS cancelled_at`);
+      
+      // Revert status constraint
+      await query(`
+        ALTER TABLE invitations 
+        DROP CONSTRAINT IF EXISTS invitations_status_check
+      `);
+      await query(`
+        ALTER TABLE invitations 
+        ADD CONSTRAINT invitations_status_check 
+        CHECK (status IN ('pending', 'accepted', 'declined', 'expired'))
+      `);
+      
+      logger.info('Migration 7: Removed cancelled_at column and cancelled status from invitations');
+    },
+  },
   // Add new migrations here with incrementing version numbers
   // {
-  //   version: 7,
+  //   version: 8,
   //   name: 'add_new_feature',
   //   up: async () => { /* implementation */ },
   //   down: async () => { /* rollback */ },

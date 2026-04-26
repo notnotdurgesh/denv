@@ -1,17 +1,13 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
   Zap,
-  Terminal,
-  Key,
   Plus as PlusIcon,
   Building2,
   ArrowRight,
   Loader2,
   LayoutGrid,
-  Activity,
   ShieldAlert,
-  ShieldCheck,
   Settings2,
   Trash2,
   ArrowRightLeft,
@@ -61,11 +57,19 @@ export default function DashboardPage() {
   const canCreateProject =
     currentOrgRole === "owner" || currentOrgRole === "admin" || user?.isAdmin;
 
+  // Track in-flight requests to prevent duplicates
+  const isFetchingRef = useRef(false);
+
   const loadProjects = useCallback(async () => {
+    // Prevent duplicate concurrent requests
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+    
     if (!currentOrg && user?.isAdmin !== true) {
       setProjects([]);
       setTotal(0);
       setLoading(false);
+      isFetchingRef.current = false;
       return;
     }
     setLoading(true);
@@ -77,6 +81,7 @@ export default function DashboardPage() {
       console.error(err);
     } finally {
       setLoading(false);
+      isFetchingRef.current = false;
     }
   }, [currentOrg, user?.isAdmin, page, pageSize]);
 
@@ -296,12 +301,6 @@ export default function DashboardPage() {
                     {project.description || "No description provided."}
                   </p>
                 </div>
-
-                <div className="mt-6 pt-4 border-t border-border/10 flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-emerald-500 bg-emerald-500/10 px-3 py-1 rounded-full">
-                    <Activity className="size-3" /> Connected
-                  </div>
-                </div>
               </Card>
             </Link>
           ))
@@ -364,45 +363,6 @@ export default function DashboardPage() {
                 </div>
               </div>
             ))}
-          </div>
-        </div>
-
-        <div className="space-y-5 flex flex-col">
-          <h3 className="text-xl font-bold tracking-tight flex items-center gap-3">
-            <ShieldCheck className="size-5 text-primary" />
-            Capabilities
-          </h3>
-          <div className="flex flex-col gap-3 flex-1">
-            <div className="grid grid-cols-2 gap-3 h-full min-h-[140px]">
-              <Card className="p-6 rounded-2xl bg-card border-border/50 flex flex-col justify-center items-center text-center shadow-[0_2px_8px_-2px_rgba(0,0,0,0.02)]">
-                <div className="h-12 w-12 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center mb-4">
-                  <Terminal className="size-5" />
-                </div>
-                <h4 className="font-bold text-sm mb-1">CLI Tools</h4>
-                <p className="text-[10px] text-muted-foreground/60 uppercase font-mono tracking-widest">
-                  v3.5 Native
-                </p>
-              </Card>
-              <Card className="p-6 rounded-2xl bg-card border-border/50 flex flex-col justify-center items-center text-center shadow-[0_2px_8px_-2px_rgba(0,0,0,0.02)]">
-                <div className="h-12 w-12 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center mb-4">
-                  <Key className="size-5" />
-                </div>
-                <h4 className="font-bold text-sm mb-1">Enterprise RBAC</h4>
-                <p className="text-[10px] text-muted-foreground/60 uppercase font-mono tracking-widest">
-                  Granular Control
-                </p>
-              </Card>
-            </div>
-
-            <div className="bg-primary/5 rounded-2xl p-8 border border-primary/10 relative overflow-hidden group">
-              <h3 className="text-lg font-bold tracking-tight mb-2 text-primary">
-                Zero Trust Architecture
-              </h3>
-              <p className="text-primary/70 text-sm leading-relaxed italic">
-                Data is encrypted locally before transmission using AES-256 GCM.
-                We never see plaintext secrets.
-              </p>
-            </div>
           </div>
         </div>
       </div>

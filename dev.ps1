@@ -1,67 +1,234 @@
 # Development Setup Script for DenV
-# Starts PostgreSQL and Redis in Docker, then runs server in dev mode
+# Hot reloading dev environment - watches files and restarts services automatically
 
-Write-Host "Starting DenV development environment..." -ForegroundColor Green
+param(
+    [switch]$SkipDocker,
+    [switch]$BackendOnly,
+    [switch]$FrontendOnly
+)
 
-# Start PostgreSQL and Redis in Docker
-Write-Host "Starting PostgreSQL and Redis containers..." -ForegroundColor Yellow
-docker-compose up -d denv-db denv-redis
+# Color codes for output
+$Colors = @{
+    Info = "Cyan"
+    Success = "Green"
+    Warning = "Yellow"
+    Error = "Red"
+    Event = "Magenta"
+}
 
-# Wait for services to be ready
-Write-Host "Waiting for services to be ready..." -ForegroundColor Yellow
-Start-Sleep -Seconds 5
+function Write-Log {
+    param($Message, $Type = "Info")
+    $timestamp = Get-Date -Format "HH:mm:ss"
+    Write-Host "[$timestamp] $Message" -ForegroundColor $Colors[$Type]
+}
 
-# Set environment variables for dev mode
-$env:PORT = "2809"
-$env:DATABASE_URL = "postgresql://denv:REDACTED_DB_PASSWORD@localhost:5432/denv"
-$env:SESSION_REDIS_URL = "redis://:REDACTED_REDIS_PASSWORD@localhost:6379"
-$env:SERVER_SECRET = "REDACTED_SERVER_SECRET"
-$env:DENV_SERVER_KEY = "REDACTED_SERVER_KEY"
-$env:CORS_ORIGIN = "http://localhost:5173"
-$env:NODE_ENV = "development"
-$env:COOKIE_SECURE = "false"
-$env:PUBLIC_REGISTRATION_ENABLED = "true"
-$env:LOG_LEVEL = "debug"
+# Global process trackers
+$script:serverProcess = $null
+$script:frontendProcess = $null
+$script:restartInProgress = $false
+$script:lastServerRestart = [DateTime]::MinValue
+$script:debounceMs = 500
 
-# SMTP configuration for email invitations
-$env:SMTP_HOST = "smtp.gmail.com"
-$env:SMTP_PORT = "587"
-$env:SMTP_USER = "durgeshwantreddy@gmail.com"
-$env:SMTP_PASS = "vvyd afec vqsh rykm"
-$env:SMTP_FROM = "durgeshwantreddy@gmail.com"
+function Stop-ServerProcess {
+    if ($script:serverProcess -and !$script:serverProcess.HasExited) {
+        Write-Log "Stopping server (PID: $($script:serverProcess.Id))..." "Warning"
+        try {
+            Stop-Process -Id $script:serverProcess.Id -Force -ErrorAction SilentlyContinue
+            $script:serverProcess.WaitForExit(2000) | Out-Null
+        } catch {}
+        $script:serverProcess = $null
+    }
+}
 
-Write-Host "Environment variables set for development mode" -ForegroundColor Green
-Write-Host "Starting server in dev mode..." -ForegroundColor Yellow
+function Stop-FrontendProcess {
+    if ($script:frontendProcess -and !$script:frontendProcess.HasExited) {
+        Write-Log "Stopping frontend (PID: $($script:frontendProcess.Id))..." "Warning"
+        try {
+            Stop-Process -Id $script:frontendProcess.Id -Force -ErrorAction SilentlyContinue
+            $script:frontendProcess.WaitForExit(2000) | Out-Null
+        } catch {}
+        $script:frontendProcess = $null
+    }
+}
 
-# Start server in dev mode (in background)
-$serverProcess = Start-Process -FilePath "bun" -ArgumentList "run", "index.ts" -WorkingDirectory "$PSScriptRoot\server" -PassThru -NoNewWindow
+function Start-Server {
+    Stop-ServerProcess
 
-Write-Host "Server started (PID: $($serverProcess.Id))" -ForegroundColor Green
-Write-Host "Starting frontend in dev mode..." -ForegroundColor Yellow
+    # Debounce check
+    $now = Get-Date
+    $timeSinceLastRestart = ($now - $script:lastServerRestart).TotalMilliseconds
+    if ($timeSinceLastRestart -lt $script:debounceMs) {
+        Start-Sleep -Milliseconds ($script:debounceMs - $timeSinceLastRestart)
+    }
 
-# Start frontend in dev mode (in background)
-$frontendProcess = Start-Process -FilePath "bun" -ArgumentList "run", "dev" -WorkingDirectory "$PSScriptRoot\web" -PassThru -NoNewWindow
+    Write-Log "[START] Starting backend server..." "Success"
+    $script:serverProcess = Start-Process -FilePath "bun" -ArgumentList "run", "index.ts" `
+        -WorkingDirectory "$PSScriptRoot\server" -PassThru -NoNewWindow
+    $script:lastServerRestart = Get-Date
+    Write-Log "   Server running on PID: $($script:serverProcess.Id)" "Info"
+}
 
-Write-Host "Frontend started (PID: $($frontendProcess.Id))" -ForegroundColor Green
-Write-Host "" -ForegroundColor White
-Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "DenV Development Environment Running" -ForegroundColor Cyan
-Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "Backend:  http://localhost:2809" -ForegroundColor Green
-Write-Host "Frontend: http://localhost:5173" -ForegroundColor Green
-Write-Host "" -ForegroundColor White
-Write-Host "Press Ctrl+C to stop all services" -ForegroundColor Yellow
+function Start-Frontend {
+    Stop-FrontendProcess
+    Write-Log "[START] Starting frontend (Vite with HMR)..." "Success"
+    $script:frontendProcess = Start-Process -FilePath "bun" -ArgumentList "run", "dev" `
+        -WorkingDirectory "$PSScriptRoot\web" -PassThru -NoNewWindow
+    Write-Log "   Frontend running on PID: $($script:frontendProcess.Id)" "Info"
+}
 
-# Wait for both processes
+function Start-DockerServices {
+    if ($SkipDocker) {
+        Write-Log "[SKIP] Skipping Docker startup (using existing services)" "Warning"
+        return
+    }
+    Write-Log "[DOCKER] Starting PostgreSQL and Redis containers..." "Info"
+    docker-compose up -d denv-db denv-redis
+    Write-Log "[WAIT] Waiting for services to be ready..." "Warning"
+    Start-Sleep -Seconds 5
+    Write-Log "[OK] Docker services ready" "Success"
+}
+
+function Set-DevEnvironment {
+    Write-Log "[ENV] Setting environment variables..." "Info"
+    $env:PORT = "2809"
+    $env:DATABASE_URL = "postgresql://denv:REDACTED_DB_PASSWORD@localhost:5432/denv"
+    $env:SESSION_REDIS_URL = "redis://:REDACTED_REDIS_PASSWORD@localhost:6379"
+    $env:SERVER_SECRET = "REDACTED_SERVER_SECRET"
+    $env:DENV_SERVER_KEY = "REDACTED_SERVER_KEY"
+    $env:CORS_ORIGIN = "http://localhost:5173"
+    $env:NODE_ENV = "development"
+    $env:COOKIE_SECURE = "false"
+    $env:PUBLIC_REGISTRATION_ENABLED = "true"
+    $env:LOG_LEVEL = "debug"
+    $env:SMTP_HOST = "smtp.gmail.com"
+    $env:SMTP_PORT = "587"
+    $env:SMTP_USER = "durgeshwantreddy@gmail.com"
+    $env:SMTP_PASS = "vvyd afec vqsh rykm"
+    $env:SMTP_FROM = "durgeshwantreddy@gmail.com"
+}
+
+function Setup-FileWatchers {
+    if ($FrontendOnly) { return }
+
+    Write-Log "[WATCH] Setting up file watchers for hot reload..." "Info"
+
+    # Server file watcher
+    $serverWatcher = New-Object System.IO.FileSystemWatcher
+    $serverWatcher.Path = "$PSScriptRoot\server\src"
+    $serverWatcher.IncludeSubdirectories = $true
+    $serverWatcher.Filter = "*.ts"
+    $serverWatcher.NotifyFilter = [System.IO.NotifyFilters]::LastWrite -bor [System.IO.NotifyFilters]::FileName
+
+    $serverAction = {
+        $path = $Event.SourceEventArgs.FullPath
+        $changeType = $Event.SourceEventArgs.ChangeType
+        $timeStamp = Get-Date -Format "HH:mm:ss"
+        Write-Host "[$timeStamp] [CHANGE] SERVER CHANGE DETECTED: $changeType in $(Split-Path $path -Leaf)" -ForegroundColor Magenta
+
+        # Debounced restart
+        if (!$script:restartInProgress) {
+            $script:restartInProgress = $true
+            Start-Sleep -Milliseconds 300
+            Start-Server
+            $script:restartInProgress = $false
+        }
+    }
+
+    Register-ObjectEvent -InputObject $serverWatcher -EventName "Changed" -Action $serverAction | Out-Null
+    Register-ObjectEvent -InputObject $serverWatcher -EventName "Created" -Action $serverAction | Out-Null
+    Register-ObjectEvent -InputObject $serverWatcher -EventName "Renamed" -Action $serverAction | Out-Null
+
+    # Watch server root files (index.ts, package.json)
+    $serverRootWatcher = New-Object System.IO.FileSystemWatcher
+    $serverRootWatcher.Path = "$PSScriptRoot\server"
+    $serverRootWatcher.Filter = "*.ts"
+    $serverRootWatcher.NotifyFilter = [System.IO.NotifyFilters]::LastWrite
+    Register-ObjectEvent -InputObject $serverRootWatcher -EventName "Changed" -Action $serverAction | Out-Null
+
+    $serverWatcher.EnableRaisingEvents = $true
+    $serverRootWatcher.EnableRaisingEvents = $true
+
+    Write-Log "   Watching: server/src/**/*.ts" "Info"
+    Write-Log "   Watching: server/*.ts" "Info"
+}
+
+function Show-Banner {
+    Write-Host ""
+    Write-Host "+============================================================+" -ForegroundColor Cyan
+    Write-Host "|         >> DenV Development Environment (HOT)              |" -ForegroundColor Cyan
+    Write-Host "+============================================================+" -ForegroundColor Cyan
+    Write-Host "|  Backend:  http://localhost:2809   (auto-restart on save)   |" -ForegroundColor Green
+    Write-Host "|  Frontend: http://localhost:5173   (Vite HMR built-in)       |" -ForegroundColor Green
+    Write-Host "+============================================================+" -ForegroundColor Cyan
+    Write-Host "|  Hot Reload: Backend auto-restarts on .ts file changes       |" -ForegroundColor Yellow
+    Write-Host "|              Frontend uses Vite's instant HMR                |" -ForegroundColor Yellow
+    Write-Host "+============================================================+" -ForegroundColor Cyan
+    Write-Host ""
+    Write-Log "Press Ctrl+C to stop all services" "Warning"
+    Write-Host ""
+}
+
+function Cleanup {
+    Write-Log "[STOP] Shutting down development environment..." "Error"
+    Stop-ServerProcess
+    Stop-FrontendProcess
+    Get-EventSubscriber | Unregister-Event -ErrorAction SilentlyContinue
+    Write-Log "[DONE] Cleanup complete" "Success"
+    exit
+}
+
+# Handle Ctrl+C
+[Console]::TreatControlCAsInput = $true
+
+# Main execution
+Write-Log "[INIT] Starting DenV development environment with HOT RELOAD..." "Info"
+
 try {
-    $serverProcess.WaitForExit()
-    $frontendProcess.WaitForExit()
-} finally {
-    # Cleanup processes on exit
-    if ($serverProcess -and !$serverProcess.HasExited) {
-        Stop-Process -Id $serverProcess.Id -Force
+    Start-DockerServices
+    Set-DevEnvironment
+
+    if (!$FrontendOnly) {
+        Start-Server
+        Setup-FileWatchers
     }
-    if ($frontendProcess -and !$frontendProcess.HasExited) {
-        Stop-Process -Id $frontendProcess.Id -Force
+
+    if (!$BackendOnly) {
+        Start-Frontend
     }
+
+    Show-Banner
+
+    # Monitor processes and handle Ctrl+C
+    while ($true) {
+        # Check if processes are still running
+        if (!$FrontendOnly -and $script:serverProcess -and $script:serverProcess.HasExited) {
+            Write-Log "[WARN] Server process exited unexpectedly (code: $($script:serverProcess.ExitCode))" "Error"
+            Write-Log "   Restarting in 2 seconds..." "Warning"
+            Start-Sleep -Seconds 2
+            Start-Server
+        }
+
+        if (!$BackendOnly -and $script:frontendProcess -and $script:frontendProcess.HasExited) {
+            Write-Log "[WARN] Frontend process exited unexpectedly (code: $($script:frontendProcess.ExitCode))" "Error"
+            Write-Log "   Restarting in 2 seconds..." "Warning"
+            Start-Sleep -Seconds 2
+            Start-Frontend
+        }
+
+        # Check for Ctrl+C
+        if ([Console]::KeyAvailable) {
+            $key = [Console]::ReadKey($true)
+            if ($key.Key -eq "C" -and $key.Modifiers -eq "Control") {
+                Cleanup
+            }
+        }
+
+        Start-Sleep -Milliseconds 500
+    }
+}
+catch {
+    Write-Log "[ERROR] $_" "Error"
+}
+finally {
+    Cleanup
 }

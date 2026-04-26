@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { useAuth, type PendingInvitation } from "../context/AuthContext";
+import { useAuth } from "../context/AuthContext";
 import { useOrg } from "../context/OrgContext";
 import { api } from "../api/client";
 import { useToast } from "@/hooks/use-toast";
@@ -22,7 +22,7 @@ import {
   X,
   Loader2,
   UserPlus,
-  ArrowBigDown,
+  Mail,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,7 +31,7 @@ import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 
-type OnboardingStep = "welcome" | "create-org" | "invite-robot" | "create-project" | "invite-team" | "add-secret" | "complete";
+type OnboardingStep = "welcome" | "view-invites" | "create-org" | "invite-robot" | "create-project" | "invite-team" | "add-secret" | "complete";
 
 export default function OnboardingPage() {
   const { user, refresh, pendingInvitation, setPendingInvitation } = useAuth();
@@ -42,6 +42,10 @@ export default function OnboardingPage() {
   const [currentStep, setCurrentStep] = useState<OnboardingStep>("welcome");
   const [loading, setLoading] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(true);
+  
+  // State for invitations from API (for new users who just registered)
+  const [userInvites, setUserInvites] = useState<any[]>([]);
+  const [acceptingInviteId, setAcceptingInviteId] = useState<string | null>(null);
 
   useEffect(() => {
     // Check if user has already completed onboarding using isNewUser field
@@ -51,6 +55,18 @@ export default function OnboardingPage() {
           // User has already completed onboarding - go to dashboard
           navigate("/dashboard");
           return;
+        }
+        
+        // Check for pending invitations for new users
+        if (user?.isNewUser) {
+          try {
+            const invitesData = await api.getPendingInvitations();
+            if (invitesData.invitations && invitesData.invitations.length > 0) {
+              setUserInvites(invitesData.invitations);
+            }
+          } catch (err) {
+            console.error("Error loading invitations:", err);
+          }
         }
       } catch (err) {
         console.error("Error checking onboarding status:", err);
@@ -79,6 +95,7 @@ export default function OnboardingPage() {
 
   const steps: { key: OnboardingStep; title: string; icon: any }[] = [
     { key: "welcome", title: "Welcome", icon: Sparkles },
+    { key: "view-invites", title: "Team Invites", icon: Mail },
     { key: "invite-robot", title: "Join Team", icon: UserPlus },
     { key: "create-org", title: "Create Team", icon: Building2 },
     { key: "create-project", title: "Create Project", icon: LayoutGrid },
@@ -92,14 +109,20 @@ export default function OnboardingPage() {
 
   const handleNext = async () => {
     if (currentStep === "welcome") {
-      // Check if there's a pending invitation
+      // Check if there's a pending invitation from registration
       if (pendingInvitation) {
         setCurrentStep("invite-robot");
+      } else if (userInvites.length > 0) {
+        // New user with invitations - show invitations page
+        setCurrentStep("view-invites");
       } else {
         setCurrentStep("create-org");
       }
     } else if (currentStep === "invite-robot") {
       await handleAcceptInvitation();
+      setCurrentStep("create-org");
+    } else if (currentStep === "view-invites") {
+      // User chose to skip viewing invites, go to create org
       setCurrentStep("create-org");
     } else if (currentStep === "create-org") {
       await handleCreateOrg();
@@ -114,8 +137,10 @@ export default function OnboardingPage() {
 
   const handleBack = () => {
     if (currentStep === "invite-robot") setCurrentStep("welcome");
+    else if (currentStep === "view-invites") setCurrentStep("welcome");
     else if (currentStep === "create-org") {
       if (pendingInvitation) setCurrentStep("invite-robot");
+      else if (userInvites.length > 0) setCurrentStep("view-invites");
       else setCurrentStep("welcome");
     }
     else if (currentStep === "create-project") setCurrentStep("create-org");
@@ -145,6 +170,30 @@ export default function OnboardingPage() {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleAcceptInviteFromList = async (invite: any) => {
+    setAcceptingInviteId(invite.id);
+    setLoading(true);
+    try {
+      await api.acceptInvitation({ token: invite.token });
+      toast({ title: "Success", description: `You're now a member of ${invite.org_name}!` });
+      await refreshOrgs();
+      
+      // Mark onboarding as complete since they joined a team
+      await api.completeOnboarding();
+      await refresh();
+      
+      // Go directly to dashboard - skip all other onboarding steps
+      toast({ title: "Welcome!", description: "You're all set up and ready to go!" });
+      
+      // Force full page reload to ensure clean state and proper navigation
+      window.location.href = "/dashboard";
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+      setLoading(false);
+      setAcceptingInviteId(null);
     }
   };
 
@@ -386,6 +435,90 @@ export default function OnboardingPage() {
               >
                 Get Started
                 <ArrowRight className="ml-2 w-5 h-5" />
+              </Button>
+            </div>
+          </motion.div>
+        );
+
+      case "view-invites":
+        return (
+          <motion.div
+            key="view-invites"
+            variants={stepVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            className="space-y-8 max-w-2xl mx-auto"
+          >
+            <div className="text-center space-y-3">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/10 text-amber-500 flex items-center justify-center">
+                <Mail className="w-8 h-8" />
+              </div>
+              <h2 className="text-3xl font-bold tracking-tight">Team Invitations</h2>
+              <p className="text-muted-foreground">
+                You have pending invitations to join teams. Accept one to get started, or skip to create your own team.
+              </p>
+            </div>
+
+            <div className="space-y-4">
+              {userInvites.map((invite) => (
+                <Card key={invite.id} className="p-4 rounded-xl bg-muted/5 border border-border hover:border-amber-500/30 transition-all">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center">
+                        <Building2 className="w-5 h-5 text-primary" />
+                      </div>
+                      <div className="flex-1">
+                      <div className="font-bold">{invite.org_name}</div>
+                        <div className="text-sm text-muted-foreground">
+                          Role: <span className="text-primary font-medium">{invite.role}</span>
+                        </div>
+                        <div className="text-xs text-muted-foreground/60 mt-1">
+                          Invited by {invite.inviter_name} • Expires {new Date(invite.expires_at).toLocaleDateString()}
+                        </div>
+                      </div>
+                    </div>
+                    <Button
+                      onClick={() => handleAcceptInviteFromList(invite)}
+                      disabled={acceptingInviteId === invite.id || loading}
+                      className="h-10 px-4 rounded-xl font-bold bg-amber-500 hover:bg-amber-600 text-white"
+                    >
+                      {acceptingInviteId === invite.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <>
+                          Accept <ArrowRight className="ml-1 w-4 h-4" />
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </Card>
+              ))}
+            </div>
+
+            <div className="flex gap-3">
+              <Button
+                variant="outline"
+                onClick={handleBack}
+                className="flex-1 h-12 rounded-xl font-bold"
+              >
+                <ChevronLeft className="mr-2 w-4 h-4" />
+                Back
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={handleSkip}
+                className="h-12 px-6 rounded-xl font-bold"
+              >
+                Skip & Create Own
+              </Button>
+              <Button
+                onClick={handleNext}
+                disabled={loading}
+                className="flex-1 h-12 rounded-xl font-bold"
+              >
+                Continue
+                <ChevronRight className="ml-2 w-4 h-4" />
               </Button>
             </div>
           </motion.div>

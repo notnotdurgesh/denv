@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react';
 import { api } from '../api/client';
+import { useOrg } from '../context/OrgContext';
+import { useAuth } from '../context/AuthContext';
 import { 
   ShieldCheck, Plus as PlusIcon, Trash2, Shield, 
-  Loader2, Tags, Globe, Info
+  Loader2, Tags, Globe, Info, Lock
 } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -15,11 +17,16 @@ import { useToast } from '@/hooks/use-toast';
 
 export default function PresetsPage() {
   const { toast } = useToast();
+  const { isOrgAdmin } = useOrg();
+  const { user } = useAuth();
   const [presets, setPresets] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [newPreset, setNewPreset] = useState({ name: '', description: '', environments: ['dev'] });
   const [saving, setSaving] = useState(false);
+  
+  const isAdmin = isOrgAdmin || user?.isAdmin;
 
   useEffect(() => {
     loadPresets();
@@ -29,8 +36,12 @@ export default function PresetsPage() {
     try {
       const data = await api.listPresets();
       setPresets(data.presets || []);
-    } catch (err) {
+      setError(null);
+    } catch (err: any) {
       console.error(err);
+      if (err?.status === 403 || err?.message?.includes('403')) {
+        setError('Access denied. Only organization administrators can view access presets.');
+      }
     } finally {
       setLoading(false);
     }
@@ -63,6 +74,24 @@ export default function PresetsPage() {
     }
   };
 
+  // Access denied screen for non-admins
+  if (error?.includes('Access denied')) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] p-8">
+        <div className="h-20 w-20 rounded-full bg-muted/10 flex items-center justify-center mb-6">
+          <Lock className="size-10 text-muted-foreground/40" />
+        </div>
+        <h2 className="text-2xl font-bold tracking-tight text-foreground mb-2">Access Denied</h2>
+        <p className="text-muted-foreground text-center max-w-md mb-6">
+          Only organization administrators and owners can manage access presets.
+        </p>
+        <Button onClick={() => window.location.href = '/dashboard'} variant="outline">
+          Return to Dashboard
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-8 pb-12">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -76,9 +105,11 @@ export default function PresetsPage() {
            </h2>
            <p className="text-xs text-muted-foreground/60 italic font-medium">Standardized team clearance protocols.</p>
         </div>
-        <Button onClick={() => setIsAddOpen(true)} className="h-9 rounded-lg px-4 text-sm font-bold shadow-md hover:translate-y-[-1px] transition-all group">
-          <PlusIcon className="mr-1.5 size-4 group-hover:rotate-90 transition-transform" /> Create Tag
-        </Button>
+        {isAdmin && (
+          <Button onClick={() => setIsAddOpen(true)} className="h-9 rounded-lg px-4 text-sm font-bold shadow-md hover:translate-y-[-1px] transition-all group">
+            <PlusIcon className="mr-1.5 size-4 group-hover:rotate-90 transition-transform" /> Create Tag
+          </Button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

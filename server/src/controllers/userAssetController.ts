@@ -81,7 +81,7 @@ export const getAsset = async (req: any, res: Response) => {
     const asset = result.rows[0];
     const value = decrypt(asset.encrypted_value);
 
-    logAudit(req.user.id, null, 'user_asset_access', { assetId: id, name: asset.name });
+    logAudit(req.user.id, null, 'user_asset_access', { assetId: id, name: asset.name, details: `Accessed asset: ${asset.name}` });
     res.json({ ...asset, value });
   } catch (err: any) {
     logger.error({ err: err.message, assetId: id, userId: req.user.id }, 'Failed to get user asset');
@@ -90,11 +90,37 @@ export const getAsset = async (req: any, res: Response) => {
 };
 
 // POST /user-assets — Issue an asset to a user
+// RBAC: Platform admins can issue to anyone, org admins/owners can issue to their org members, members can only issue to themselves
 export const issueAsset = async (req: any, res: Response) => {
   let { userId, name, type, value, metadata } = req.body;
   
-  if (!req.user.is_platform_admin) {
-     userId = req.user.id; // Non-admins can only issue to themselves
+  // Determine if user can issue to others
+  let canIssueToOthers = req.user.is_platform_admin;
+  
+  if (!canIssueToOthers && userId && userId !== req.user.id) {
+    // Check if caller is admin/owner of target user's org
+    const targetOrgs = await query(
+      `SELECT org_id FROM organization_members WHERE user_id = $1`,
+      [userId]
+    );
+    const callerOrgs = await query(
+      `SELECT org_id, role FROM organization_members WHERE user_id = $1 AND role IN ('admin', 'owner')`,
+      [req.user.id]
+    );
+    const callerAdminOrgs = callerOrgs.rows.map((r: any) => r.org_id);
+    const sharedOrg = targetOrgs.rows.some((r: any) => callerAdminOrgs.includes(r.org_id));
+    
+    if (!sharedOrg) {
+      return res.status(403).json({
+        error: 'Access denied',
+        message: 'You can only issue assets to yourself or your organization members'
+      });
+    }
+    canIssueToOthers = true;
+  }
+  
+  if (!canIssueToOthers) {
+    userId = req.user.id; // Members can only issue to themselves
   }
 
   if (!userId || !name || !value) return res.status(400).json({ error: 'userId, name, and value are required.' });
@@ -109,7 +135,17 @@ export const issueAsset = async (req: any, res: Response) => {
       [userId, name, type || 'file', encrypted, metadata || {}, req.user.id]
     );
 
-    logAudit(req.user.id, null, 'user_asset_issue', { targetUserId: userId, name });
+    // Get target user name for audit log
+    const targetUser = await query('SELECT name FROM users WHERE id = $1', [userId]);
+    const targetUserName = targetUser.rows[0]?.name || 'Unknown';
+
+    logAudit(req.user.id, null, 'user_asset_issue', { 
+      targetUserId: userId, 
+      targetUserName,
+      name, 
+      type: type || 'file', 
+      details: `Issued ${type || 'file'} asset "${name}" to ${targetUserName}` 
+    });
     res.status(201).json({ asset: result.rows[0] });
   } catch (err: any) {
     logger.error({ err: err.message, userId: req.user.id, targetUserId: userId }, 'Failed to issue user asset');
@@ -127,7 +163,11 @@ export const revokeAsset = async (req: any, res: Response) => {
     );
     if (result.rowCount === 0) return res.status(404).json({ error: 'Asset not found.' });
 
-    logAudit(req.user.id, null, 'user_asset_revoke', { assetId: id, name: result.rows[0].name });
+    // Get target user name for audit log
+    const targetUser = await query('SELECT name FROM users WHERE id = $1', [result.rows[0].user_id]);
+    const targetUserName = targetUser.rows[0]?.name || 'Unknown';
+
+    logAudit(req.user.id, null, 'user_asset_revoke', { assetId: id, name: result.rows[0].name, targetUserName, details: `Revoked asset "${result.rows[0].name}" from ${targetUserName}` });
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err: err.message, assetId: id, userId: req.user.id }, 'Failed to revoke user asset');
@@ -135,10 +175,35 @@ export const revokeAsset = async (req: any, res: Response) => {
   }
 };
 
-// GET /users/:id/assets — List assets for a specific user (Admin only)
+// GET /users/:id/assets — List assets for a specific user (Admin/Owner only)
+// RBAC: Caller must be platform admin OR org admin/owner of the same org as target user
 export const listUserAssets = async (req: any, res: Response) => {
   const { id } = req.params;
   try {
+    // Get caller's admin orgs
+    const callerOrgs = await query(
+      `SELECT org_id, role FROM organization_members WHERE user_id = $1 AND role IN ('admin', 'owner')`,
+      [req.user.id]
+    );
+    const adminOrgs = callerOrgs.rows.map(r => r.org_id);
+
+    // Get target user's orgs
+    const targetOrgs = await query(
+      `SELECT org_id FROM organization_members WHERE user_id = $1`,
+      [id]
+    );
+    const targetOrgIds = targetOrgs.rows.map(r => r.org_id);
+
+    // RBAC Check: Platform admin OR share at least one org where caller is admin/owner
+    const canView = req.user.is_platform_admin || adminOrgs.some(orgId => targetOrgIds.includes(orgId));
+    
+    if (!canView) {
+      return res.status(403).json({ 
+        error: 'Access denied',
+        message: 'Only organization administrators can view team member assets'
+      });
+    }
+
     const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
     const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
     const limitValue = rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0
@@ -164,7 +229,7 @@ export const listUserAssets = async (req: any, res: Response) => {
     const result = await query(sql, params);
     res.json({ assets: result.rows, total, count: result.rows.length });
   } catch (err: any) {
-    logger.error({ err: err.message, targetUserId: id }, 'Failed to list assets for user');
+    logger.error({ err: err.message, targetUserId: id, callerId: req.user.id }, 'Failed to list assets for user');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };

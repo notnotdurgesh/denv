@@ -11,9 +11,11 @@ import {
   checkUserExistsEndpoint,
   getInvitationHistory,
   getPendingInvitations,
+  getOrgInvitations,
   acceptInvitation,
   acceptInvitationByToken,
   declineInvitation,
+  cancelInvitation,
 } from '../controllers/invitationController';
 
 const router = Router();
@@ -44,6 +46,18 @@ router.get('/history', getInvitationHistory);
  * Get pending invitations for current user
  */
 router.get('/pending', getPendingInvitations);
+
+/**
+ * GET /invitations/org/:orgId
+ * Get pending invitations for an organization (for admins)
+ */
+router.get('/org/:orgId', getOrgInvitations);
+
+/**
+ * POST /invitations/cancel
+ * Cancel an invitation
+ */
+router.post('/cancel', cancelInvitation);
 
 /**
  * POST /invitations/accept

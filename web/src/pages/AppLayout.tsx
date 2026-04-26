@@ -68,13 +68,6 @@ export default function AppLayout({ title }: AppLayoutProps) {
               </BreadcrumbList>
             </Breadcrumb>
           </div>
-
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-primary/5 border border-primary/10">
-              <div className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              <span className="text-sm font-bold uppercase tracking-widest text-primary">System Online</span>
-            </div>
-          </div>
         </header>
 
         <main className="flex-1 overflow-y-auto p-5 md:p-6 relative scrollbar-none">

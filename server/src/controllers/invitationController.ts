@@ -29,6 +29,22 @@ export async function sendInvitation(req: Request, res: Response) {
         error: 'Missing required fields: email, orgId, orgName',
       });
     }
+    
+    // RBAC: Check if user is admin/owner of the org
+    const membership = await query(
+      `SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2`,
+      [orgId, userId]
+    );
+    
+    const isAdminOrOwner = membership.rows.length > 0 && 
+      (membership.rows[0].role === 'admin' || membership.rows[0].role === 'owner');
+    
+    if (!isAdminOrOwner && !(req as any).user.is_platform_admin) {
+      return res.status(403).json({
+        error: 'Access denied',
+        message: 'Only organization administrators can invite team members'
+      });
+    }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
@@ -210,6 +226,114 @@ export async function getPendingInvitations(req: Request, res: Response) {
     });
   } catch (error: any) {
     logger.error({ error: error.message }, 'Error in getPendingInvitations');
+    return res.status(500).json({
+      error: 'Internal server error',
+      details: error.message,
+    });
+  }
+}
+
+/**
+ * Get pending invitations for an organization
+ * GET /invitations/org/:orgId
+ */
+export async function getOrgInvitations(req: Request, res: Response) {
+  try {
+    const userId = (req as any).user.id;
+    const orgId = req.params.orgId;
+
+    // RBAC: Check if user is admin/owner of the org
+    const memberCheck = await query(
+      `SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2`,
+      [orgId, userId]
+    );
+    
+    const isAdminOrOwner = memberCheck.rows.length > 0 && 
+      (memberCheck.rows[0].role === 'admin' || memberCheck.rows[0].role === 'owner');
+
+    if (!isAdminOrOwner && !(req as any).user.is_platform_admin) {
+      return res.status(403).json({ 
+        error: 'Access denied',
+        message: 'Only organization administrators can view invitations'
+      });
+    }
+
+    const result = await query(
+      `SELECT i.id, i.org_id, i.invited_by, i.invited_email, i.role, i.token, i.expires_at, i.created_at, i.status,
+              o.name as org_name, inviter.name as inviter_name,
+              EXISTS(SELECT 1 FROM users WHERE email = i.invited_email) as user_exists
+       FROM invitations i
+       JOIN organizations o ON i.org_id = o.id
+       JOIN users inviter ON i.invited_by = inviter.id
+       WHERE i.org_id = $1 AND i.status = 'pending' AND i.expires_at > now()
+       ORDER BY i.created_at DESC`,
+      [orgId]
+    );
+
+    return res.json({
+      invitations: result.rows,
+    });
+  } catch (error: any) {
+    logger.error({ error: error.message }, 'Error in getOrgInvitations');
+    return res.status(500).json({
+      error: 'Internal server error',
+      details: error.message,
+    });
+  }
+}
+
+/**
+ * Cancel an invitation
+ * POST /invitations/cancel
+ */
+export async function cancelInvitation(req: Request, res: Response) {
+  try {
+    const userId = (req as any).user.id;
+    const { invitationId } = req.body;
+
+    if (!invitationId) {
+      return res.status(400).json({ error: 'invitationId is required' });
+    }
+
+    // Get invitation details and check permissions
+    const inviteCheck = await query(
+      `SELECT i.id, i.org_id, i.invited_by, i.invited_email, i.status, om.role as member_role
+       FROM invitations i
+       LEFT JOIN organization_members om ON i.org_id = om.org_id AND om.user_id = $1
+       WHERE i.id = $2`,
+      [userId, invitationId]
+    );
+
+    if (inviteCheck.rows.length === 0) {
+      return res.status(404).json({ error: 'Invitation not found' });
+    }
+
+    const invitation = inviteCheck.rows[0];
+
+    // Only inviter, org admin/owner, or platform admin can cancel
+    const canCancel = invitation.invited_by === userId ||
+                      invitation.member_role === 'admin' ||
+                      invitation.member_role === 'owner' ||
+                      (req as any).user.is_platform_admin;
+
+    if (!canCancel) {
+      return res.status(403).json({ error: 'Not authorized to cancel this invitation' });
+    }
+
+    await query(
+      `UPDATE invitations SET status = 'cancelled', cancelled_at = now() WHERE id = $1`,
+      [invitationId]
+    );
+
+    logAudit(userId, invitation.org_id, 'invitation_cancel', { invitationId, invitedEmail: invitation.invited_email });
+    logger.info({ userId, invitationId }, 'Invitation cancelled');
+
+    return res.json({
+      success: true,
+      message: 'Invitation cancelled successfully',
+    });
+  } catch (error: any) {
+    logger.error({ error: error.message }, 'Error in cancelInvitation');
     return res.status(500).json({
       error: 'Internal server error',
       details: error.message,

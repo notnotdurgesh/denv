@@ -1,11 +1,11 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../api/client';
 import { 
   ShieldAlert, Search, 
   User as UserIcon, LayoutGrid, Terminal, 
   Eye, ShieldCheck, 
   Download, Activity,
-  Key, Globe
+  Key, Globe, Briefcase
 } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -13,10 +13,12 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useAuth } from '../context/AuthContext';
+import { useOrg } from '../context/OrgContext';
 import { Pagination, usePagination } from '../components/Pagination';
 
 export default function AuditLogsPage() {
   const { user } = useAuth();
+  const { currentOrg, isOrgAdmin } = useOrg();
   const [logs, setLogs] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -30,35 +32,66 @@ export default function AuditLogsPage() {
   });
 
   const [projects, setProjects] = useState<any[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
+  const [orgMembers, setOrgMembers] = useState<any[]>([]);
 
   const { page, pageSize, setPage, setPageSize, reset } = usePagination({ initialPageSize: 50 });
 
   useEffect(() => {
     loadInitialData();
     loadStats();
-  }, []);
+  }, [currentOrg?.id, isOrgAdmin]);
 
   const loadInitialData = async () => {
+    if (!currentOrg?.id || !isOrgAdmin) return;
+    
     try {
-      const pData = await api.listProjects();
-      setProjects(pData.projects || []);
-      if (user?.isAdmin) {
-        const uData = await api.listUsers();
-        setUsers(uData.users || []);
-      }
+      // Load org details which includes projects and members
+      const orgData = await api.getOrg(currentOrg.id);
+      
+      // Filter projects by current org - use the org's projects from the response
+      setProjects(orgData.projects || []);
+      
+      // Get org members for user filter
+      setOrgMembers(orgData.members || []);
     } catch (err) {
-      console.error(err);
+      console.error('Failed to load org data:', err);
     }
   };
 
+  // Track in-flight requests to prevent duplicates
+  const isFetchingRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
   const loadLogs = useCallback(async () => {
+    // Prevent duplicate concurrent requests
+    if (isFetchingRef.current) {
+      return;
+    }
+    isFetchingRef.current = true;
+    
+    // Don't load if user is not an admin
+    if (!isOrgAdmin) {
+      setLogs([]);
+      setTotal(0);
+      setLoading(false);
+      isFetchingRef.current = false;
+      return;
+    }
+    
+    // Cancel previous request
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    abortControllerRef.current = new AbortController();
+    
     setLoading(true);
     try {
       const query = new URLSearchParams();
       if (filters.projectId && filters.projectId !== 'all') query.append('projectId', filters.projectId);
       if (filters.userId && filters.userId !== 'all') query.append('userId', filters.userId);
       if (filters.action && filters.action !== 'all') query.append('action', filters.action);
+      // Server-side search
+      if (filters.search && filters.search.trim()) query.append('search', filters.search.trim());
       // Server uses offset/limit, not page/limit
       query.append('offset', String((page - 1) * pageSize));
       query.append('limit', String(pageSize));
@@ -66,36 +99,81 @@ export default function AuditLogsPage() {
       const data = await api.request('GET', `/audit-logs?${query.toString()}`);
       setLogs(data.logs || []);
       setTotal(data.total ?? (data.logs?.length ?? 0));
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      if (err.name !== 'AbortError') {
+        console.error(err);
+        if (err?.status === 403) {
+          setLogs([]);
+          setTotal(0);
+        }
+      }
     } finally {
       setLoading(false);
+      isFetchingRef.current = false;
     }
-  }, [filters.projectId, filters.userId, filters.action, page, pageSize]);
+  }, [filters.projectId, filters.userId, filters.action, filters.search, page, pageSize, isOrgAdmin]);
 
-  const loadStats = async () => {
+  const loadStats = useCallback(async () => {
+    if (!isOrgAdmin) {
+      setAuditStats(null);
+      return;
+    }
+    
     try {
       const data = await api.request('GET', '/audit-logs/stats');
       setAuditStats(data.stats);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      if (err?.status === 403) {
+        setAuditStats(null);
+      }
     }
-  };
+  }, [isOrgAdmin]);
 
-  // Reset to page 1 when filters change
-  useEffect(() => {
-    reset();
-  }, [filters.projectId, filters.userId, filters.action]);  
-
+  // Combined effect for all filter changes including page
   useEffect(() => {
     loadLogs();
+    
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
   }, [loadLogs]);
 
-  const filteredLogs = logs.filter(log => 
-    log.actor_name?.toLowerCase().includes(filters.search.toLowerCase()) ||
-    log.details?.toLowerCase().includes(filters.search.toLowerCase()) ||
-    log.metadata?.key?.toLowerCase().includes(filters.search.toLowerCase())
-  );
+  // Reset to page 1 when non-search filters change (no direct loadLogs call)
+  const prevFiltersRef = useRef(filters);
+  useEffect(() => {
+    const filtersChanged = 
+      prevFiltersRef.current.projectId !== filters.projectId ||
+      prevFiltersRef.current.userId !== filters.userId ||
+      prevFiltersRef.current.action !== filters.action;
+    
+    if (filtersChanged) {
+      reset();
+      prevFiltersRef.current = { ...filters };
+    }
+  }, [filters.projectId, filters.userId, filters.action, reset]);
+  
+  // Debounced search effect - only resets page, loadLogs handles the fetch
+  const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  useEffect(() => {
+    if (searchTimeoutRef.current) {
+      clearTimeout(searchTimeoutRef.current);
+    }
+    searchTimeoutRef.current = setTimeout(() => {
+      setPage(1);
+    }, 300);
+    
+    return () => {
+      if (searchTimeoutRef.current) {
+        clearTimeout(searchTimeoutRef.current);
+      }
+    };
+  }, [filters.search, setPage]);
+
+  // No client-side filtering - all filtering is server-side
+  const filteredLogs = logs;
 
   const getActionIcon = (action: string) => {
     if (action.includes('read')) return <Eye className="size-4 text-amber-500" />;
@@ -161,17 +239,15 @@ export default function AuditLogsPage() {
             </SelectContent>
          </Select>
 
-         {user?.isAdmin && (
-            <Select value={filters.userId} onValueChange={v => setFilters({...filters, userId: v})}>
-               <SelectTrigger className="w-45 h-9 rounded-lg bg-background border-border font-bold text-sm uppercase tracking-widest">
-                  <div className="flex items-center gap-2"><UserIcon size={13} /> <SelectValue placeholder="Users" /></div>
-               </SelectTrigger>
-               <SelectContent className="rounded-xl border-border shadow-xl">
-                  <SelectItem value="all" className="font-bold text-sm uppercase">All Users</SelectItem>
-                  {users.map(u => <SelectItem key={u.id} value={u.id} className="font-bold text-xs">{u.name}</SelectItem>)}
-               </SelectContent>
-            </Select>
-         )}
+         <Select value={filters.userId} onValueChange={v => setFilters({...filters, userId: v})}>
+            <SelectTrigger className="w-45 h-9 rounded-lg bg-background border-border font-bold text-sm uppercase tracking-widest">
+               <div className="flex items-center gap-2"><UserIcon size={13} /> <SelectValue placeholder="Users" /></div>
+            </SelectTrigger>
+            <SelectContent className="rounded-xl border-border shadow-xl">
+               <SelectItem value="all" className="font-bold text-sm uppercase">All Users</SelectItem>
+               {orgMembers.map(u => <SelectItem key={u.id} value={u.id} className="font-bold text-xs">{u.name}</SelectItem>)}
+            </SelectContent>
+         </Select>
 
          <Select value={filters.action} onValueChange={v => setFilters({...filters, action: v})}>
             <SelectTrigger className="w-45 h-9 rounded-lg bg-background border-border font-bold text-sm uppercase tracking-widest">
@@ -237,16 +313,31 @@ export default function AuditLogsPage() {
                            <div className="text-xs font-bold tracking-tight text-foreground uppercase">
                               {log.action.replace(/_/g, ' ')}
                            </div>
-                           {log.metadata && (
+                           {log.details && (
+                              <div className="text-xs text-muted-foreground/80 font-medium truncate">
+                                {log.details}
+                              </div>
+                           )}
+                           {(log.metadata || log.targetUserName || log.assetName) && (
                               <div className="flex flex-wrap gap-1.5">
-                                 {log.metadata.key && (
+                                 {log.metadata?.key && (
                                     <div className="flex items-center gap-1.5 bg-primary/5 text-primary border border-primary/10 px-2 py-0.5 rounded text-xs font-bold uppercase tracking-widest">
                                        <Key size={10} /> {log.metadata.key}
                                     </div>
                                  )}
-                                 {log.metadata.env && (
+                                 {log.metadata?.env && (
                                     <div className="flex items-center gap-1.5 bg-muted/30 text-muted-foreground border border-border px-2 py-0.5 rounded text-xs font-bold uppercase tracking-widest leading-none">
                                        <Globe size={10} /> {log.metadata.env}
+                                    </div>
+                                 )}
+                                 {log.metadata?.name && (
+                                    <div className="flex items-center gap-1.5 bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 px-2 py-0.5 rounded text-xs font-bold uppercase tracking-widest">
+                                       <Briefcase size={10} /> {log.metadata.name}
+                                    </div>
+                                 )}
+                                 {log.targetUserName && (
+                                    <div className="flex items-center gap-1.5 bg-violet-500/10 text-violet-600 border border-violet-500/20 px-2 py-0.5 rounded text-xs font-bold uppercase tracking-widest">
+                                       <UserIcon size={10} /> → {log.targetUserName}
                                     </div>
                                  )}
                               </div>

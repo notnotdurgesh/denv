@@ -2,21 +2,43 @@ import { query } from '../db/db';
 import logger from '../utils/logger';
 import type { Response } from 'express';
 
+// Helper: Get user's admin orgs
+async function getUserAdminOrgs(userId: string): Promise<string[]> {
+  const result = await query(
+    `SELECT org_id FROM organization_members WHERE user_id = $1 AND role IN ('admin', 'owner')`,
+    [userId]
+  );
+  return result.rows.map(r => r.org_id);
+}
+
 // GET /projects/:projectId/audit-logs/export - Export audit logs in various formats
+// RBAC: Only org admins/owners can export audit logs
 export const exportAuditLogs = async (req: any, res: Response) => {
   const { projectId } = req.params;
   const { format = 'json', start_date, end_date, action, limit = '1000' } = req.query;
 
   try {
-    // Verify user has access to the project
-    const projectCheck = await query(
-      `SELECT p.id FROM projects p
-       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
-       WHERE p.id = $1 AND (p.created_by = $2 OR pm.user_id = $2 OR $3 = true)`,
-      [projectId, req.user.id, req.user.is_platform_admin || req.user.role === 'admin']
+    // Get project details and check permissions
+    const projectResult = await query(
+      `SELECT p.id, p.org_id, p.name FROM projects p WHERE p.id = $1`,
+      [projectId]
     );
-    if (!projectCheck.rows.length) {
-      return res.status(404).json({ error: 'Project not found or access denied.' });
+    
+    if (!projectResult.rows.length) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+    
+    const project = projectResult.rows[0];
+    
+    // RBAC Check: Platform admins or org admins/owners only
+    const adminOrgs = await getUserAdminOrgs(req.user.id);
+    const canExport = req.user.is_platform_admin || adminOrgs.includes(project.org_id);
+    
+    if (!canExport) {
+      return res.status(403).json({ 
+        error: 'Access denied',
+        message: 'Only organization administrators can export audit logs'
+      });
     }
 
     // Build query
@@ -169,19 +191,32 @@ export const exportAuditLogs = async (req: any, res: Response) => {
 };
 
 // GET /projects/:projectId/audit-logs/export/actions - Get available action types for filtering
+// RBAC: Only org admins/owners can list audit actions
 export const getAuditLogActions = async (req: any, res: Response) => {
   const { projectId } = req.params;
 
   try {
-    // Verify user has access
-    const projectCheck = await query(
-      `SELECT p.id FROM projects p
-       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
-       WHERE p.id = $1 AND (p.created_by = $2 OR pm.user_id = $2 OR $3 = true)`,
-      [projectId, req.user.id, req.user.is_platform_admin || req.user.role === 'admin']
+    // Get project details
+    const projectResult = await query(
+      `SELECT p.id, p.org_id FROM projects p WHERE p.id = $1`,
+      [projectId]
     );
-    if (!projectCheck.rows.length) {
-      return res.status(404).json({ error: 'Project not found or access denied.' });
+    
+    if (!projectResult.rows.length) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+    
+    const project = projectResult.rows[0];
+    
+    // RBAC Check
+    const adminOrgs = await getUserAdminOrgs(req.user.id);
+    const canView = req.user.is_platform_admin || adminOrgs.includes(project.org_id);
+    
+    if (!canView) {
+      return res.status(403).json({ 
+        error: 'Access denied',
+        message: 'Only organization administrators can view audit actions'
+      });
     }
 
     // Get distinct action types for this project

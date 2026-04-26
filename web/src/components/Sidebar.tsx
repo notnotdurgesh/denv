@@ -1,7 +1,8 @@
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button } from './ui/button';
-import { LayoutDashboard, Users, LogOut, LockKeyhole, Tags, ShieldAlert, BookOpen, Briefcase, ChevronDown, Building2, Plus, Check, Shield, Mail, X, Loader2 } from 'lucide-react';
+import { LayoutDashboard, Users, LogOut, LockKeyhole, Tags, ShieldAlert, BookOpen, Briefcase, ChevronDown, Building2, Plus, Check, Shield, Mail, X, Loader2, Sun, Moon, Monitor } from 'lucide-react';
+import { useTheme } from 'next-themes';
 import { useOrg } from '../context/OrgContext';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator, DropdownMenuLabel } from './ui/dropdown-menu';
 import { useState, useEffect } from 'react';
@@ -11,12 +12,14 @@ import { Label } from './ui/label';
 import { api } from '../api/client';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 
-const navItems = [
+const getNavItems = (isAdmin: boolean) => [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/vault', icon: Briefcase, label: 'My Vault' },
   { to: '/users', icon: Users, label: 'Team Members' },
-  { to: '/presets', icon: Tags, label: 'Access Presets' },
-  { to: '/audit-logs', icon: ShieldAlert, label: 'Audit Logs' },
+  // Only show Access Presets to admins/owners
+  ...(isAdmin ? [{ to: '/presets', icon: Tags, label: 'Access Presets' }] : []),
+  // Only show Audit Logs to admins/owners
+  ...(isAdmin ? [{ to: '/audit-logs', icon: ShieldAlert, label: 'Audit Logs' }] : []),
 ];
 
 const secondaryItems = [
@@ -25,9 +28,10 @@ const secondaryItems = [
 
 export default function Sidebar() {
   const { user, logout } = useAuth();
-  const { orgs, currentOrg, setCurrentOrgById, refreshOrgs } = useOrg();
+  const { orgs, currentOrg, setCurrentOrgById, refreshOrgs, isOrgAdmin, currentOrgRole } = useOrg();
   const navigate = useNavigate();
   const location = useLocation();
+  const { theme, setTheme } = useTheme();
   const [isCreateOrgOpen, setIsCreateOrgOpen] = useState(false);
   const [newOrgName, setNewOrgName] = useState('');
   const [loading, setLoading] = useState(false);
@@ -165,6 +169,17 @@ export default function Sidebar() {
                         <span className="text-sm font-semibold text-sidebar-foreground truncate tracking-tight">
                           {currentOrg?.name || 'Select Team'}
                         </span>
+                        {currentOrgRole && (
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md uppercase tracking-wide shrink-0 ${
+                            currentOrgRole === 'owner'
+                              ? 'bg-amber-500/20 text-amber-600 border border-amber-500/30'
+                              : currentOrgRole === 'admin'
+                              ? 'bg-orange-500/20 text-orange-600 border border-orange-500/30'
+                              : 'bg-blue-500/20 text-blue-600 border border-blue-500/30'
+                          }`}>
+                            {currentOrgRole}
+                          </span>
+                        )}
                       </div>
                       <ChevronDown size={14} className="text-muted-foreground/40 group-hover:text-sidebar-foreground transition-colors" />
                     </Button>
@@ -223,7 +238,7 @@ export default function Sidebar() {
             Management
           </div>
           <div className="flex flex-col gap-0.5">
-            {navItems.map(item => (
+            {getNavItems(isOrgAdmin).map(item => (
               <TooltipProvider key={item.to}>
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -364,6 +379,39 @@ export default function Sidebar() {
               {user?.mfaEnabled ? 'Disable Two-Factor Auth' : 'Enable Two-Factor Auth'}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
+            <DropdownMenuLabel className="text-xs font-bold uppercase tracking-widest text-muted-foreground/60">
+              Theme
+            </DropdownMenuLabel>
+            <div className="flex gap-1 px-1 py-1">
+              <button
+                onClick={() => setTheme('light')}
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  theme === 'light' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent'
+                }`}
+              >
+                <Sun size={14} />
+                Light
+              </button>
+              <button
+                onClick={() => setTheme('dark')}
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  theme === 'dark' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent'
+                }`}
+              >
+                <Moon size={14} />
+                Dark
+              </button>
+              <button
+                onClick={() => setTheme('system')}
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  theme === 'system' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent'
+                }`}
+              >
+                <Monitor size={14} />
+                Auto
+              </button>
+            </div>
+            <DropdownMenuSeparator />
             <DropdownMenuItem onClick={handleLogout} className="cursor-pointer text-destructive focus:bg-destructive/10 focus:text-destructive gap-2">
               <LogOut size={14} />
               Log out
@@ -412,7 +460,7 @@ export default function Sidebar() {
                 <div className="text-sm text-muted-foreground text-center">
                   Scan this QR code with your authenticator app (e.g. Google Authenticator, Authy).
                 </div>
-                <div className="bg-white p-2 rounded-xl shadow-sm">
+                <div className="bg-card p-2 rounded-xl shadow-sm border border-border">
                   <img src={mfaSetupData.qrCodeImage} alt="MFA QR Code" className="w-48 h-48" />
                 </div>
                 <div className="text-xs font-mono bg-muted p-2 rounded text-muted-foreground w-full text-center">

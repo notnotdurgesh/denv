@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { listPresets, createPreset, deletePreset } from '../controllers/accessPresetController';
-import { requireAuth, requireAdmin } from '../middleware/authMiddleware';
+import { requireAuth, requireOrgAdmin } from '../middleware/authMiddleware';
 
 const router = Router();
 
-router.get('/', requireAuth, listPresets);
-router.post('/', requireAuth, requireAdmin, createPreset);
-router.delete('/:id', requireAuth, requireAdmin, deletePreset);
+// All access preset routes require org admin/owner or platform admin
+router.get('/', requireAuth, requireOrgAdmin, listPresets);
+router.post('/', requireAuth, requireOrgAdmin, createPreset);
+router.delete('/:id', requireAuth, requireOrgAdmin, deletePreset);
 
 export default router;

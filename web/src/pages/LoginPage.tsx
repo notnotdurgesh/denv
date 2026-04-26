@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api/client";
+import { queryCache } from "../lib/queryClient";
 import { motion } from "framer-motion";
 import { generateRSAKeyPair, deriveKeyFromPassword, encryptSymmetric, decryptSymmetric, generateRandomHex, importPrivateKey } from "../lib/crypto";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
@@ -65,6 +66,11 @@ export default function LoginPage() {
     setLoading(true);
     try {
       if (isRegistering || isSetup) {
+        // Clear any existing session data before registering
+        // This prevents issues when multiple users use the same system
+        await api.logout().catch(() => {});
+        queryCache.clear();
+        
         // Generate RSA Key Pair
         const { publicKeyPem, privateKeyPem } = await generateRSAKeyPair();
         // Encrypt private key with password

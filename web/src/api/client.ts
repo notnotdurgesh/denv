@@ -10,11 +10,26 @@ export const setUseCookieAuth = (value: boolean) => {
   useCookieAuth = value;
 };
 
+// Global request deduplication - prevent duplicate in-flight requests
+const pendingRequests = new Map<string, Promise<any>>();
+
+function getRequestKey(path: string, method: string, body?: any): string {
+  return `${method}:${path}:${body ? JSON.stringify(body) : ''}`;
+}
+
 export async function customFetch<T = any>(
   path: string,
-  options: RequestInit & { responseType?: "json" } = {},
+  options: RequestInit & { responseType?: "json"; skipDedup?: boolean } = {},
 ): Promise<T> {
-  const { responseType, ...fetchOptions } = options;
+  const { responseType, skipDedup, ...fetchOptions } = options;
+  
+  // Generate request key for deduplication
+  const requestKey = getRequestKey(path, fetchOptions.method || 'GET', fetchOptions.body);
+  
+  // Check if there's already an identical request in flight
+  if (!skipDedup && pendingRequests.has(requestKey)) {
+    return pendingRequests.get(requestKey) as Promise<T>;
+  }
 
   const headers = new Headers(fetchOptions.headers || {});
   
@@ -31,22 +46,37 @@ export async function customFetch<T = any>(
   }
 
   const normalizedPath = path.startsWith("/api") ? path.slice(4) : path;
+  
+  // Create the fetch promise
+  const fetchPromise = (async (): Promise<T> => {
+    try {
+      const res = await fetch(`${BASE}${normalizedPath}`, {
+        ...fetchOptions,
+        headers,
+        // Include cookies for both local dev (cross-origin port) and production proxy.
+        credentials: 'include',
+      });
 
-  const res = await fetch(`${BASE}${normalizedPath}`, {
-    ...fetchOptions,
-    headers,
-    // Include cookies for both local dev (cross-origin port) and production proxy.
-    credentials: 'include',
-  });
+      if (responseType === "json") {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        return data as T;
+      }
 
-  if (responseType === "json") {
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    return data as T;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json().catch(() => ({}))) as T;
+    } finally {
+      // Remove from pending after completion (success or error)
+      pendingRequests.delete(requestKey);
+    }
+  })();
+  
+  // Store in pending requests map (unless skipDedup)
+  if (!skipDedup) {
+    pendingRequests.set(requestKey, fetchPromise);
   }
-
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return (await res.json().catch(() => ({}))) as T;
+  
+  return fetchPromise;
 }
 
 async function request(method: string, path: string, body?: any): Promise<any> {
@@ -219,6 +249,10 @@ export const api = {
     request("GET", `/invitations/history?limit=${limit}`),
   getPendingInvitations: () =>
     request("GET", "/invitations/pending"),
+  getOrgInvitations: (orgId: string) =>
+    request("GET", `/invitations/org/${orgId}`),
+  cancelInvitation: (invitationId: string) =>
+    request("POST", "/invitations/cancel", { invitationId }),
   acceptInvitation: (body: { token: string }) =>
     request("POST", "/invitations/accept", body),
   acceptInvitationByToken: (body: { token: string }) =>

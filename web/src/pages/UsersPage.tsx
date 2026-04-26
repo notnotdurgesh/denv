@@ -241,6 +241,14 @@ export default function UsersPage() {
   const [inviting, setInviting] = useState(false);
   const [checkingUser, setCheckingUser] = useState(false);
 
+  // Stats state
+  const [projectsCount, setProjectsCount] = useState(0);
+  
+  // Pending invitations state
+  const [pendingInvites, setPendingInvites] = useState<any[]>([]);
+  const [pendingInvitesLoading, setPendingInvitesLoading] = useState(false);
+  const [cancellingInvite, setCancellingInvite] = useState<string | null>(null);
+
   const [isControlOpen, setIsControlOpen] = useState(false);
   const [selectedUser, setSelectedControlUser] = useState<any>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
@@ -252,44 +260,98 @@ export default function UsersPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isIssueOpen, setIsIssueOpen] = useState(false);
   const [issueTarget, setIssueTarget] = useState<any>(null);
-  const [issueForm, setIssueForm] = useState({
+  const [issueForm, setIssueForm] = useState<{
+    name: string;
+    type: string;
+    value: string;
+    metadata: any;
+  }>({
     name: "",
     type: "file",
     value: "",
-    metadata: {} as any,
+    metadata: {},
   });
   const [issuing, setIssuing] = useState(false);
 
   const isAdminOrOwner = currentOrgRole === 'owner' || currentOrgRole === 'admin' || me?.isAdmin;
+  
+  // Track in-flight requests to prevent duplicates
+  const isLoadingUsersRef = useRef(false);
 
   const loadUsers = useCallback(async () => {
-    if (!currentOrg) return;
+    if (!currentOrg || isLoadingUsersRef.current) return;
+    
+    isLoadingUsersRef.current = true;
     setLoading(true);
     try {
-      const data = await api.getOrg(currentOrg.id);
-      const members = data.members || [];
-      setUsers(members);
+      // Fetch org data and projects count in parallel
+      const [orgData, projectsData] = await Promise.all([
+        api.getOrg(currentOrg.id),
+        api.listProjects(currentOrg.id, 1, 1) // Just get count, no need for full list
+      ]);
       
-      // Load vault too
+      const members = orgData.members || [];
+      setUsers(members);
+      setProjectsCount(projectsData.total || projectsData.projects?.length || 0);
+      
+      // Load vault too - limit concurrent requests
       setVaultLoading(true);
-      const enriched = await Promise.all(
-        members.map(async (u: any) => {
-          try {
-            const res = await api.listUserAssets(u.id);
-            return { ...u, assets: res.assets || [] };
-          } catch {
-            return { ...u, assets: [] };
-          }
-        }),
-      );
+      // Load assets in batches of 3 to avoid overwhelming the server
+      const enriched = [];
+      const batchSize = 3;
+      for (let i = 0; i < members.length; i += batchSize) {
+        const batch = members.slice(i, i + batchSize);
+        const batchResults = await Promise.all(
+          batch.map(async (u: any) => {
+            try {
+              const res = await api.listUserAssets(u.id);
+              return { ...u, assets: res.assets || [] };
+            } catch (err: any) {
+              console.error(`Failed to load assets for user ${u.id}:`, err.message || err);
+              return { ...u, assets: [] };
+            }
+          }),
+        );
+        enriched.push(...batchResults);
+      }
       setVaultUsers(enriched);
+      
+      // Load pending invitations
+      await loadPendingInvites();
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
       setVaultLoading(false);
+      isLoadingUsersRef.current = false;
     }
   }, [currentOrg]);
+
+  const loadPendingInvites = async () => {
+    if (!currentOrg) return;
+    setPendingInvitesLoading(true);
+    try {
+      const data = await api.getOrgInvitations(currentOrg.id);
+      setPendingInvites(data.invitations || []);
+    } catch (err) {
+      console.error('Failed to load pending invitations:', err);
+    } finally {
+      setPendingInvitesLoading(false);
+    }
+  };
+
+  const handleCancelInvite = async (invitationId: string) => {
+    setCancellingInvite(invitationId);
+    try {
+      await api.cancelInvitation(invitationId);
+      await loadPendingInvites();
+      toast({ title: "Invitation Cancelled" });
+    } catch (err: any) {
+      toast({ title: "Failed to cancel", description: err.message, variant: "destructive" });
+    } finally {
+      setCancellingInvite(null);
+    }
+  };
 
   useEffect(() => {
     if (currentOrg) {
@@ -301,9 +363,6 @@ export default function UsersPage() {
   useEffect(() => {
     reset();
   }, [search]);  
-
-  // Deprecated loadVault (integrated into loadUsers)
-  const loadVault = async () => {};
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -455,10 +514,21 @@ export default function UsersPage() {
     if (!issueTarget) return;
     setIssuing(true);
     try {
-      await api.issueAsset({ ...issueForm, userId: issueTarget.id });
-      await loadVault();
+      const result = await api.issueAsset({ ...issueForm, userId: issueTarget.id });
+      // Optimistically update the UI
+      const newAsset = result.asset;
+      setVaultUsers((prev) =>
+        prev.map((u) =>
+          u.id === issueTarget.id
+            ? { ...u, assets: [...(u.assets || []), newAsset] }
+            : u,
+        ),
+      );
+      // Also refresh full data to ensure consistency
+      await loadUsers();
       setIsIssueOpen(false);
-      toast({ title: "Credential Issued" });
+      setIssueForm({ name: "", type: "file", value: "", metadata: {} });
+      toast({ title: "Credential Issued", description: `${newAsset.name} assigned to ${issueTarget.name}` });
     } catch (err: any) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
@@ -470,6 +540,7 @@ export default function UsersPage() {
     if (!confirm("Revoke this credential?")) return;
     try {
       await api.revokeAsset(assetId);
+      // Optimistically update UI
       setVaultUsers((prev) =>
         prev.map((u) =>
           u.id === userId
@@ -477,9 +548,12 @@ export default function UsersPage() {
             : u,
         ),
       );
+      // Refresh full data to ensure consistency
+      await loadUsers();
       toast({ title: "Credential Revoked" });
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      toast({ title: "Error", description: err.message, variant: "destructive" });
     }
   };
 
@@ -517,17 +591,18 @@ export default function UsersPage() {
             Team Members
           </h2>
         </div>
-        <Button
-          onClick={() => setIsInviteOpen(true)}
-          disabled={!isAdminOrOwner}
-          className="rounded-lg px-5 h-9 text-sm font-semibold shadow-sm hover:translate-y-[-1px] transition-all"
-        >
-          <UserPlus className="mr-1.5 size-4" /> Add Team Member
-        </Button>
+        {isAdminOrOwner && (
+          <Button
+            onClick={() => setIsInviteOpen(true)}
+            className="rounded-lg px-5 h-9 text-sm font-semibold shadow-sm hover:translate-y-[-1px] transition-all"
+          >
+            <UserPlus className="mr-1.5 size-4" /> Add Team Member
+          </Button>
+        )}
       </div>
 
       {/* ── Stats ───────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="p-5 rounded-2xl bg-card border-border flex items-center justify-between shadow-sm">
           <div>
             <p className="text-xs uppercase tracking-widest text-muted-foreground font-bold mb-1">
@@ -542,11 +617,22 @@ export default function UsersPage() {
         <Card className="p-5 rounded-2xl bg-card border-border flex items-center justify-between shadow-sm">
           <div>
             <p className="text-xs uppercase tracking-widest text-muted-foreground font-bold mb-1">
+              Pending Invites
+            </p>
+            <h4 className="text-2xl font-bold tracking-tight text-amber-500">
+              {pendingInvites.length}
+            </h4>
+          </div>
+          <div className="h-10 w-10 rounded-xl bg-amber-500/5 text-amber-500 flex items-center justify-center">
+            <Mail className="size-5" />
+          </div>
+        </Card>
+        <Card className="p-5 rounded-2xl bg-card border-border flex items-center justify-between shadow-sm">
+          <div>
+            <p className="text-xs uppercase tracking-widest text-muted-foreground font-bold mb-1">
               Active Projects
             </p>
-            <h4 className="text-2xl font-bold tracking-tight text-emerald-500">
-              {users.reduce((acc, u) => acc + (u.projects?.length || 0), 0)}
-            </h4>
+            <h4 className="text-2xl font-bold tracking-tight text-emerald-500">{projectsCount}</h4>
           </div>
           <div className="h-10 w-10 rounded-xl bg-emerald-500/5 text-emerald-500 flex items-center justify-center">
             <LayoutGrid className="size-5" />
@@ -564,6 +650,102 @@ export default function UsersPage() {
           </div>
         </Card>
       </div>
+
+      {/* ── Pending Invitations ───────────────────────────────────── */}
+      {isAdminOrOwner && (pendingInvites.length > 0 || pendingInvitesLoading) && (
+        <Card className="rounded-2xl bg-card border-border shadow-sm overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-border bg-amber-500/5">
+            <div className="flex items-center gap-2">
+              <Mail className="size-4 text-amber-500" />
+              <h3 className="text-sm font-bold tracking-tight text-foreground">
+                Pending Invitations ({pendingInvites.length})
+                {pendingInvitesLoading && <Loader2 className="size-3 animate-spin ml-2" />}
+              </h3>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader className="bg-muted/10">
+                <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="py-2.5 pl-5 text-xs uppercase tracking-widest font-bold text-muted-foreground/60 w-[35%]">
+                    Invited Email
+                  </TableHead>
+                  <TableHead className="text-xs uppercase tracking-widest font-bold text-muted-foreground/60 w-[15%]">
+                    Type
+                  </TableHead>
+                  <TableHead className="text-xs uppercase tracking-widest font-bold text-muted-foreground/60 w-[15%]">
+                    Role
+                  </TableHead>
+                  <TableHead className="text-xs uppercase tracking-widest font-bold text-muted-foreground/60 w-[20%]">
+                    Invited By
+                  </TableHead>
+                  <TableHead className="text-right pr-5 text-xs uppercase tracking-widest font-bold text-muted-foreground/60 w-[15%]">
+                    Actions
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pendingInvites.map((invite) => (
+                  <TableRow key={invite.id} className="border-border hover:bg-muted/10 transition-colors">
+                    <TableCell className="pl-5">
+                      <div className="flex items-center gap-2.5 py-2">
+                        <div className="h-8 w-8 rounded-lg bg-amber-500/10 text-amber-500 flex items-center justify-center font-bold text-xs border border-amber-500/20">
+                          {invite.invited_email.charAt(0).toUpperCase()}
+                        </div>
+                        <div>
+                          <div className="font-semibold text-foreground text-xs">
+                            {invite.invited_email}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground/60">
+                            Expires: {new Date(invite.expires_at).toLocaleDateString()}
+                          </div>
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      {invite.user_exists ? (
+                        <Badge className="bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 rounded-full px-2 py-0.5 text-[8px] font-bold uppercase tracking-widest">
+                          <UserCheck className="size-2 mr-1" /> Existing
+                        </Badge>
+                      ) : (
+                        <Badge className="bg-amber-500/10 text-amber-600 border border-amber-500/20 rounded-full px-2 py-0.5 text-[8px] font-bold uppercase tracking-widest">
+                          <UserPlus className="size-2 mr-1" /> New User
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className="text-[9px] uppercase tracking-tighter px-1.5 h-4 border-primary/20 text-primary font-black">
+                        {invite.role}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <div className="text-xs text-muted-foreground">
+                        {invite.inviter_name}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right pr-5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs font-bold uppercase text-destructive hover:bg-destructive/10"
+                        onClick={() => handleCancelInvite(invite.id)}
+                        disabled={cancellingInvite === invite.id || !isAdminOrOwner}
+                      >
+                        {cancellingInvite === invite.id ? (
+                          <Loader2 className="animate-spin size-3" />
+                        ) : (
+                          <XCircle className="size-3 mr-1" />
+                        )}
+                        Cancel
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </Card>
+      )}
 
       {/* ── Users table ─────────────────────────────────────────────── */}
       <Card className="rounded-2xl bg-card border-border shadow-sm overflow-hidden">
@@ -592,9 +774,11 @@ export default function UsersPage() {
                 <TableHead className="text-xs uppercase tracking-widest font-bold text-muted-foreground/60 w-[35%]">
                   Project Access
                 </TableHead>
-                <TableHead className="text-right pr-5 text-xs uppercase tracking-widest font-bold text-muted-foreground/60 w-[20%]">
-                  Actions
-                </TableHead>
+                {isAdminOrOwner && (
+                  <TableHead className="text-right pr-5 text-xs uppercase tracking-widest font-bold text-muted-foreground/60 w-[20%]">
+                    Actions
+                  </TableHead>
+                )}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -610,9 +794,11 @@ export default function UsersPage() {
                       <TableCell>
                         <div className="h-6 w-48 bg-muted/40 rounded-lg" />
                       </TableCell>
-                      <TableCell className="pr-5 text-right">
-                        <div className="h-7 w-20 bg-muted/40 rounded-md ml-auto" />
-                      </TableCell>
+                      {isAdminOrOwner && (
+                        <TableCell className="pr-5 text-right">
+                          <div className="h-7 w-20 bg-muted/40 rounded-md ml-auto" />
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))
                 : paginatedUsers.map((u) => (
@@ -661,30 +847,32 @@ export default function UsersPage() {
                           )}
                         </div>
                       </TableCell>
-                      <TableCell className="text-right pr-5">
-                        <div className="flex justify-end gap-1.5 opacity-0 group-hover:opacity-100 transition-all">
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            className="h-7 px-2 font-semibold text-xs uppercase tracking-widest border border-primary/20 bg-primary/5 text-primary hover:bg-primary/10"
-                            onClick={() => {
-                              setSelectedControlUser(u);
-                              setIsControlOpen(true);
-                            }}
-                          >
-                            <Settings2 className="size-3 mr-1" /> Access
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-muted-foreground/30 hover:text-destructive"
-                            onClick={() => handleDeleteUser(u.id)}
-                            disabled={!isAdminOrOwner || u.id === me?.id || u.org_role === 'owner'}
-                          >
-                            <Trash2 size={12} />
-                          </Button>
-                        </div>
-                      </TableCell>
+                      {isAdminOrOwner && (
+                        <TableCell className="text-right pr-5">
+                          <div className="flex justify-end gap-1.5 opacity-0 group-hover:opacity-100 transition-all">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="h-7 px-2 font-semibold text-xs uppercase tracking-widest border border-primary/20 bg-primary/5 text-primary hover:bg-primary/10"
+                              onClick={() => {
+                                setSelectedControlUser(u);
+                                setIsControlOpen(true);
+                              }}
+                            >
+                              <Settings2 className="size-3 mr-1" /> Access
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-muted-foreground/30 hover:text-destructive"
+                              onClick={() => handleDeleteUser(u.id)}
+                              disabled={!isAdminOrOwner || u.id === me?.id || u.org_role === 'owner'}
+                            >
+                              <Trash2 size={12} />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))}
             </TableBody>
@@ -707,40 +895,42 @@ export default function UsersPage() {
       </Card>
 
       {/* ── Credentials Vault ───────────────────────────────────── */}
-      <div>
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 mb-4">
-          <div>
-            <div className="flex items-center gap-1 text-violet-500 font-bold uppercase tracking-widest text-xs mb-1">
-              <Key className="size-2.5" /> Admin Vault
+      {isAdminOrOwner && (
+        <div>
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 mb-4">
+            <div>
+              <div className="flex items-center gap-1 text-violet-500 font-bold uppercase tracking-widest text-xs mb-1">
+                <Key className="size-2.5" /> Admin Vault
+              </div>
+              <h3 className="text-lg font-bold tracking-tight text-foreground">Team Assets</h3>
+              <p className="text-[11px] text-muted-foreground">Manage PEM certificates, VPN configs, and high-level access assets.</p>
             </div>
-            <h3 className="text-lg font-bold tracking-tight text-foreground">Team Assets</h3>
-            <p className="text-[11px] text-muted-foreground">Manage PEM certificates, VPN configs, and high-level access assets.</p>
+            <div className="relative w-full md:max-w-[240px] group flex-shrink-0">
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground/40 group-focus-within:text-primary transition-colors" />
+              <Input
+                placeholder="Filter vault..."
+                className="pl-7.5 h-8 rounded-lg bg-card border-border text-sm shadow-none"
+                value={vaultSearch}
+                onChange={(e) => setVaultSearch(e.target.value)}
+              />
+            </div>
           </div>
-          <div className="relative w-full md:max-w-[240px] group flex-shrink-0">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground/40 group-focus-within:text-primary transition-colors" />
-            <Input
-              placeholder="Filter vault..."
-              className="pl-7.5 h-8 rounded-lg bg-card border-border text-sm shadow-none"
-              value={vaultSearch}
-              onChange={(e) => setVaultSearch(e.target.value)}
-            />
-          </div>
-        </div>
 
-        {vaultLoading ? (
-          <div className="space-y-2">
-            {[1, 2].map((i) => <div key={i} className="h-16 rounded-xl bg-card border border-border animate-pulse" />)}
-          </div>
-        ) : filteredVault.length === 0 ? (
-          <Card className="rounded-xl border-border p-8 text-center text-[11px] text-muted-foreground/40 italic font-bold">No members found.</Card>
-        ) : (
-          <div className="space-y-2.5">
-            {filteredVault.map((u) => (
-              <MemberVaultCard key={u.id} user={u} onIssue={openIssueForUser} onRevoke={handleRevokeAsset} />
-            ))}
-          </div>
-        )}
-      </div>
+          {vaultLoading ? (
+            <div className="space-y-2">
+              {[1, 2].map((i) => <div key={i} className="h-16 rounded-xl bg-card border border-border animate-pulse" />)}
+            </div>
+          ) : filteredVault.length === 0 ? (
+            <Card className="rounded-xl border-border p-8 text-center text-[11px] text-muted-foreground/40 italic font-bold">No members found.</Card>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredVault.map((u) => (
+                <MemberVaultCard key={u.id} user={u} onIssue={openIssueForUser} onRevoke={handleRevokeAsset} />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ── Per-user access control modal ─────────────────────────── */}
       <Dialog open={isControlOpen} onOpenChange={setIsControlOpen}>
@@ -887,8 +1077,8 @@ export default function UsersPage() {
                   <Label className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Asset Category</Label>
                   <Input
                     placeholder="e.g. API Access, Support Token..."
-                    value={(issueForm.metadata as any).customType || ""}
-                    onChange={(e) => setIssueForm({ ...issueForm, metadata: { ...(issueForm.metadata as any), customType: e.target.value } })}
+                    value={issueForm.metadata?.customType || ""}
+                    onChange={(e) => setIssueForm({ ...issueForm, metadata: { ...issueForm.metadata, customType: e.target.value } })}
                     className="h-8 rounded-lg text-xs"
                   />
                 </div>
