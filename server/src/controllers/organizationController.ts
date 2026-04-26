@@ -118,6 +118,91 @@ export const deleteOrg = async (req: any, res: Response) => {
   }
 };
 
+// POST /orgs/:id/transfer - Transfer organization ownership to another member
+export const transferOrgOwnership = async (req: any, res: Response) => {
+  const { id: orgId } = req.params;
+  const { newOwnerId } = req.body;
+
+  if (!newOwnerId) {
+    return res.status(400).json({ error: 'newOwnerId is required.' });
+  }
+
+  if (newOwnerId === req.user.id) {
+    return res.status(400).json({ error: 'You are already the owner.' });
+  }
+
+  try {
+    // Verify organization exists
+    const orgCheck = await query('SELECT id, name FROM organizations WHERE id = $1', [orgId]);
+    if (!orgCheck.rows.length) {
+      return res.status(404).json({ error: 'Organization not found.' });
+    }
+
+    // Verify requester is org owner or platform admin
+    if (!req.user.is_platform_admin) {
+      const memberCheck = await query(
+        'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+        [orgId, req.user.id],
+      );
+      if (!memberCheck.rows.length || memberCheck.rows[0].role !== 'owner') {
+        logger.warn({ userId: req.user.id, orgId }, 'Transfer ownership denied: not an org owner');
+        return res.status(403).json({ error: 'Only organization owners can transfer ownership.' });
+      }
+    }
+
+    // Verify new owner is a member of the organization
+    const newOwnerCheck = await query(
+      'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+      [orgId, newOwnerId],
+    );
+    if (!newOwnerCheck.rows.length) {
+      return res.status(400).json({ error: 'Target user must be a member of this organization.' });
+    }
+
+    // Get current owner info for audit
+    const currentOwnerResult = await query(
+      'SELECT user_id FROM organization_members WHERE org_id = $1 AND role = $2',
+      [orgId, 'owner']
+    );
+    const currentOwnerId = currentOwnerResult.rows[0]?.user_id;
+
+    // Update current owner to 'admin' role
+    if (currentOwnerId) {
+      await query(
+        'UPDATE organization_members SET role = $1 WHERE org_id = $2 AND user_id = $3',
+        ['admin', orgId, currentOwnerId]
+      );
+    }
+
+    // Update new owner to 'owner' role
+    await query(
+      'UPDATE organization_members SET role = $1 WHERE org_id = $2 AND user_id = $3',
+      ['owner', orgId, newOwnerId]
+    );
+
+    // Log audit event
+    await logAudit(req.user.id, orgId, 'org_ownership_transfer', {
+      previousOwnerId: currentOwnerId,
+      newOwnerId: newOwnerId
+    }, { waitForWrite: true });
+
+    logger.info({ 
+      orgId, 
+      previousOwnerId: currentOwnerId, 
+      newOwnerId, 
+      transferredBy: req.user.id 
+    }, 'Organization ownership transferred');
+
+    res.json({ 
+      success: true, 
+      message: `Ownership transferred to user ${newOwnerId}` 
+    });
+  } catch (err: any) {
+    logger.error({ err: err.message, orgId }, 'Failed to transfer organization ownership');
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
 // POST /orgs/:id/members
 export const addMember = async (req: any, res: Response) => {
   const { id: orgId } = req.params;

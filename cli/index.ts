@@ -35,6 +35,10 @@ import {
   pullSecretsCommand,
   migrateLegacySecretsCommand,
   previewSecretsCommand,
+  secretVersionsCommand,
+  rollbackSecretCommand,
+  setSecretExpirationCommand,
+  secretAccessLogsCommand,
 } from "./src/commands/secret";
 import {
   createProjectCommand,
@@ -1087,6 +1091,38 @@ secretCommand
   .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
   .action((options) => {
     previewSecretsCommand(options);
+  });
+
+secretCommand
+  .command("versions <key>")
+  .description("View version history for a secret")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .action((key, options) => {
+    secretVersionsCommand(key, options);
+  });
+
+secretCommand
+  .command("rollback <key> <version>")
+  .description("Rollback a secret to a specific version")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .action((key, version, options) => {
+    rollbackSecretCommand(key, version, options);
+  });
+
+secretCommand
+  .command("expire <key> <expiresAt>")
+  .description("Set expiration date for a secret (ISO 8601 format or 'never')")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .action((key, expiresAt, options) => {
+    setSecretExpirationCommand(key, expiresAt, options);
+  });
+
+secretCommand
+  .command("audit <key>")
+  .description("View granular access logs for a secret")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .action((key, options) => {
+    secretAccessLogsCommand(key, options);
   });
 
 // ─── Project Commands ─────────────────────────────────────────────────────────────

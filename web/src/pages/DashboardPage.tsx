@@ -12,6 +12,9 @@ import {
   Activity,
   ShieldAlert,
   ShieldCheck,
+  Settings2,
+  Trash2,
+  ArrowRightLeft,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -48,6 +51,10 @@ export default function DashboardPage() {
     github_repo: "",
   });
   const [creating, setCreating] = useState(false);
+  const [isOrgSettingsOpen, setIsOrgSettingsOpen] = useState(false);
+  const [transferOwnerId, setTransferOwnerId] = useState("");
+  const [transferring, setTransferring] = useState(false);
+  const [deletingOrg, setDeletingOrg] = useState(false);
 
   const { page, pageSize, setPage, setPageSize } = usePagination({ initialPageSize: 12 });
 
@@ -130,6 +137,53 @@ export default function DashboardPage() {
     }
   };
 
+  const handleTransferOwnership = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentOrg || !transferOwnerId) return;
+    setTransferring(true);
+    try {
+      await api.transferOrgOwnership(currentOrg.id, transferOwnerId);
+      setIsOrgSettingsOpen(false);
+      setTransferOwnerId("");
+      toast({
+        title: "Ownership Transferred",
+        description: "Organization ownership has been transferred successfully.",
+      });
+      await refreshOrgs();
+    } catch (err: any) {
+      toast({
+        title: "Error",
+        description: err.message,
+        variant: "destructive",
+      });
+    } finally {
+      setTransferring(false);
+    }
+  };
+
+  const handleDeleteOrg = async () => {
+    if (!currentOrg) return;
+    if (!confirm("DELETE ORGANIZATION: This will permanently delete the organization, all projects, secrets, and member access. This cannot be undone.")) return;
+    setDeletingOrg(true);
+    try {
+      await api.deleteOrg(currentOrg.id);
+      await refreshOrgs();
+      setIsOrgSettingsOpen(false);
+      toast({
+        title: "Organization Deleted",
+        description: "The organization has been permanently deleted.",
+      });
+    } catch (err: any) {
+      toast({
+        title: "Error",
+        description: err.message,
+        variant: "destructive",
+      });
+    } finally {
+      setDeletingOrg(false);
+    }
+  };
+
   return (
     <div className="space-y-8 pb-12">
       <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
@@ -149,7 +203,17 @@ export default function DashboardPage() {
             Securely manage environment variables and team access.
           </p>
         </div>
-        <div className="pt-2">
+        <div className="pt-2 flex items-center gap-2">
+          {currentOrg && currentOrgRole === 'owner' && (
+            <Button
+              variant="outline"
+              onClick={() => setIsOrgSettingsOpen(true)}
+              className="h-10 rounded-xl px-4 text-sm font-bold border-border"
+            >
+              <Settings2 className="mr-2 size-4" />
+              Org Settings
+            </Button>
+          )}
           <Button
             onClick={() => setIsCreateOpen(true)}
             disabled={!canCreateProject}
@@ -494,6 +558,69 @@ export default function DashboardPage() {
               )}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Organization Settings Dialog */}
+      <Dialog open={isOrgSettingsOpen} onOpenChange={setIsOrgSettingsOpen}>
+        <DialogContent className="sm:max-w-[500px] rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
+          <div className="p-6 pb-4">
+            <DialogHeader className="mb-5">
+              <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
+                <Settings2 size={20} />
+              </div>
+              <DialogTitle className="text-xl font-bold tracking-tight">Organization Settings</DialogTitle>
+              <p className="text-sm text-muted-foreground">Manage your organization: {currentOrg?.name}</p>
+            </DialogHeader>
+
+            {/* Transfer Ownership Section */}
+            <div className="mb-6">
+              <h4 className="text-sm font-bold uppercase tracking-widest text-muted-foreground mb-3 flex items-center gap-2">
+                <ArrowRightLeft size={14} /> Transfer Ownership
+              </h4>
+              <form onSubmit={handleTransferOwnership} className="space-y-3">
+                <div>
+                  <Label htmlFor="new-owner" className="text-xs text-muted-foreground mb-1 block">
+                    New Owner User ID
+                  </Label>
+                  <Input
+                    id="new-owner"
+                    placeholder="Enter user ID"
+                    value={transferOwnerId}
+                    onChange={(e) => setTransferOwnerId(e.target.value)}
+                    className="h-9 rounded-lg bg-muted/30 border-border px-3 text-sm"
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  disabled={transferring || !transferOwnerId}
+                  className="w-full h-9 rounded-lg text-sm font-bold"
+                >
+                  {transferring ? <Loader2 className="animate-spin mr-2 size-4" /> : <ArrowRightLeft className="mr-2 size-4" />}
+                  Transfer Ownership
+                </Button>
+              </form>
+            </div>
+
+            {/* Delete Organization Section */}
+            <div className="p-4 rounded-xl bg-destructive/5 border border-destructive/20">
+              <h4 className="text-sm font-bold uppercase tracking-widest text-destructive mb-2 flex items-center gap-2">
+                <Trash2 size={14} /> Danger Zone
+              </h4>
+              <p className="text-xs text-muted-foreground mb-3">
+                Permanently delete this organization and all its data. This action cannot be undone.
+              </p>
+              <Button
+                variant="destructive"
+                onClick={handleDeleteOrg}
+                disabled={deletingOrg}
+                className="w-full h-9 rounded-lg text-sm font-bold"
+              >
+                {deletingOrg ? <Loader2 className="animate-spin mr-2 size-4" /> : <Trash2 className="mr-2 size-4" />}
+                Delete Organization
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

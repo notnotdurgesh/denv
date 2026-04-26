@@ -113,9 +113,14 @@ export const api = {
   removeProjectMember: (pid: string, uid: string) =>
     request("DELETE", `/projects/${pid}/members/${uid}`),
 
-  // Secrets & Assets - with pagination (server uses offset/limit)
-  listSecrets: (pid: string, env: string, page = 1, limit = 50) =>
-    request("GET", `/projects/${pid}/secrets?env=${env}&offset=${(page - 1) * limit}&limit=${limit}`),
+  // Secrets & Assets - with cursor-based pagination
+  listSecrets: (pid: string, env: string, options: { cursor?: string; limit?: number; branch?: string } = {}) => {
+    const params = new URLSearchParams({ env });
+    if (options.cursor) params.set("cursor", options.cursor);
+    if (options.limit) params.set("limit", String(options.limit));
+    if (options.branch) params.set("branch", options.branch);
+    return request("GET", `/projects/${pid}/secrets?${params.toString()}`);
+  },
   upsertSecret: (pid: string, body: any) =>
     request("POST", `/projects/${pid}/secrets`, body),
   bulkUpsertSecrets: (pid: string, body: any) =>
@@ -136,12 +141,69 @@ export const api = {
   updateSecretVisibility: (projectId: string, secretId: string, canView: boolean) => 
     request("PATCH", `/projects/${projectId}/secrets/${secretId}/visibility`, { can_view: canView }),
   
+  // IP Allowlist
+  listIPAllowlist: (projectId: string) =>
+    request("GET", `/projects/${projectId}/ip-allowlist`),
+  addIPToAllowlist: (projectId: string, data: { ip_address: string; ip_range?: string; description?: string }) =>
+    request("POST", `/projects/${projectId}/ip-allowlist`, data),
+  removeIPFromAllowlist: (projectId: string, id: string) =>
+    request("DELETE", `/projects/${projectId}/ip-allowlist/${id}`),
+
+  // Secret Version History
+  getSecretVersions: (projectId: string, secretId: string, page = 1, limit = 50) =>
+    request("GET", `/projects/${projectId}/secrets/${secretId}/versions?offset=${(page - 1) * limit}&limit=${limit}`),
+  rollbackSecret: (projectId: string, secretId: string, versionNumber: number) =>
+    request("POST", `/projects/${projectId}/secrets/${secretId}/rollback/${versionNumber}`),
+  
+  // Secret Expiration
+  setSecretExpiration: (projectId: string, secretId: string, expiresAt: string | null) =>
+    request("PATCH", `/projects/${projectId}/secrets/${secretId}/expiration`, { expires_at: expiresAt }),
+  
+  // Secret Access Logs (Granular Auditing)
+  getSecretAccessLogs: (projectId: string, secretId: string, page = 1, limit = 50) =>
+    request("GET", `/projects/${projectId}/secrets/${secretId}/access-logs?offset=${(page - 1) * limit}&limit=${limit}`),
+
+  // Secret Templates
+  listSecretTemplates: (projectId: string) =>
+    request("GET", `/projects/${projectId}/secret-templates`),
+  createSecretTemplate: (projectId: string, data: { name: string; description?: string; template_data: any }) =>
+    request("POST", `/projects/${projectId}/secret-templates`, data),
+  deleteSecretTemplate: (projectId: string, id: string) =>
+    request("DELETE", `/projects/${projectId}/secret-templates/${id}`),
+
+  // Secret Access Requests (Approvals Workflow)
+  listSecretAccessRequests: (projectId: string, status?: string) =>
+    request("GET", `/projects/${projectId}/secret-requests${status ? `?status=${status}` : ''}`),
+  createSecretAccessRequest: (projectId: string, data: { secret_id?: string; environment: string; branch?: string; reason?: string }) =>
+    request("POST", `/projects/${projectId}/secret-requests`, data),
+  approveSecretAccessRequest: (projectId: string, id: string, reason?: string, accessDuration?: string) =>
+    request("POST", `/projects/${projectId}/secret-requests/${id}/approve`, { reason, grantSecretAccess: !!accessDuration, accessDuration }),
+  denySecretAccessRequest: (projectId: string, id: string, reason?: string) =>
+    request("POST", `/projects/${projectId}/secret-requests/${id}/deny`, { reason }),
+  cancelSecretAccessRequest: (projectId: string, id: string) =>
+    request("DELETE", `/projects/${projectId}/secret-requests/${id}`),
+
+  // Audit Log Export (SIEM Integration)
+  exportAuditLogs: (projectId: string, params: { format?: string; start_date?: string; end_date?: string; action?: string; limit?: number }) => {
+    const queryParams = new URLSearchParams();
+    if (params.format) queryParams.append('format', params.format);
+    if (params.start_date) queryParams.append('start_date', params.start_date);
+    if (params.end_date) queryParams.append('end_date', params.end_date);
+    if (params.action) queryParams.append('action', params.action);
+    if (params.limit) queryParams.append('limit', String(params.limit));
+    return request("GET", `/projects/${projectId}/audit-logs/export?${queryParams.toString()}`);
+  },
+  getAuditLogActions: (projectId: string) =>
+    request("GET", `/projects/${projectId}/audit-logs/export/actions`),
+  
   // Organizations - no server-side pagination (orgs are small sets per user)
   listOrgs: () => 
     request("GET", `/orgs`),
   createOrg: (body: any) => request("POST", "/orgs", body),
   getOrg: (id: string) => request("GET", `/orgs/${id}`),
   deleteOrg: (id: string) => request("DELETE", `/orgs/${id}`),
+  transferOrgOwnership: (id: string, newOwnerId: string) => 
+    request("POST", `/orgs/${id}/transfer`, { newOwnerId }),
   addOrgMember: (id: string, body: any) => request("POST", `/orgs/${id}/members`, body),
   removeOrgMember: (id: string, uid: string) => request("DELETE", `/orgs/${id}/members/${uid}`),
 
@@ -163,6 +225,16 @@ export const api = {
     request("POST", "/invitations/accept-by-token", body),
   declineInvitation: (body: { token: string }) =>
     request("POST", "/invitations/decline", body),
+
+  // Access Reviews
+  listAccessReviews: (projectId: string) =>
+    request("GET", `/projects/${projectId}/access-reviews`),
+  createAccessReview: (projectId: string, data: { name: string; description?: string; reviewType?: string }) =>
+    request("POST", `/projects/${projectId}/access-reviews`, data),
+  getAccessReview: (projectId: string, id: string) =>
+    request("GET", `/projects/${projectId}/access-reviews/${id}`),
+  completeAccessReview: (projectId: string, id: string, findings?: any, recommendations?: string) =>
+    request("POST", `/projects/${projectId}/access-reviews/${id}/complete`, { findings, recommendations }),
 
   // Custom request
   request: (method: string, path: string, body?: any) => request(method, path, body),

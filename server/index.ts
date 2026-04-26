@@ -7,6 +7,7 @@ import logger from "./src/utils/logger";
 import { initTracing, shutdownTracing } from "./src/utils/tracing";
 import { initializeEmailTransporter } from "./src/services/emailService";
 import { initPostHog, shutdownPostHog } from "./src/utils/posthog";
+import { cleanupExpiredSecrets } from "./src/jobs/cleanupExpiredSecrets";
 
 const PORT = process.env.PORT || 4000;
 
@@ -87,6 +88,22 @@ export async function bootstrap() {
   initializeEmailTransporter();
 
   startSessionCleanup();
+
+  // Start background job for expired secret cleanup (runs every hour)
+  const CLEANUP_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+  setInterval(async () => {
+    try {
+      await cleanupExpiredSecrets();
+      logger.info('Expired secrets cleanup completed');
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Expired secrets cleanup failed');
+    }
+  }, CLEANUP_INTERVAL_MS);
+  
+  // Run initial cleanup on startup
+  cleanupExpiredSecrets()
+    .then(() => logger.info('Initial expired secrets cleanup completed'))
+    .catch((err: any) => logger.error({ err: err.message }, 'Initial expired secrets cleanup failed'));
 
   // Start HTTP server
   const server = app.listen(PORT, () => {

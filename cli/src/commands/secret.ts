@@ -1,9 +1,10 @@
 import crypto from "crypto";
 import fs from "fs";
-import { apiFetch } from "../utils/api";
-import { getUsablePrivateKey, requireProjectConfig } from "../utils/config";
+import { apiFetch } from '../utils/api';
+import { requireProjectConfig, getUsablePrivateKey } from '../utils/config';
+import { assertEnvironment, ALLOWED_ENVIRONMENTS } from "../utils/environment";
 import { encryptSymmetric, decryptSymmetric, decryptAsymmetric, encryptAsymmetric } from "../utils/crypto";
-import { ALLOWED_ENVIRONMENTS, assertEnvironment } from "../utils/environment";
+import pc from 'picocolors';
 
 type EncryptedSecretValue = {
   iv: string;
@@ -16,11 +17,32 @@ type SecretEntry = {
   encryptedSecretKey: string | null;
   canWrite: boolean | null;
   hasSecretGrants: boolean;
+  id?: string;
+  expires_at?: string;
 };
 
 type SecretsResponse = {
-  secrets: Record<string, SecretEntry | string>;
-  encryptedProjectKey: string | null;
+  secrets: Array<{
+    id: string;
+    key: string;
+    type: string;
+    user_id: string | null;
+    is_personal: boolean;
+    metadata: any;
+    value: string | null;
+    encryptedValue: any;
+    encryptedSecretKey: string | null;
+    canWrite: boolean;
+    hasSecretGrants: boolean;
+    can_view: boolean;
+    created_at: string;
+    updated_at: string;
+    expires_at?: string;
+  }>;
+  limit: number;
+  offset: number;
+  count: number;
+  total: number;
 };
 
 // Shape returned by GET /projects/:id and GET /projects/:id/members
@@ -196,12 +218,12 @@ export async function updateSecretPermissionsCommand(
   try {
     const [projectData, listData, meData] = await Promise.all([
       apiFetch<ProjectMembersResponse>(`/projects/${projectId}/members`),
-      // listSecrets returns { secrets: Record<key, SecretEntry | string> }
+      // listSecrets returns { secrets: Array<SecretEntry> }
       apiFetch<SecretsResponse>(`/projects/${projectId}/secrets?env=${environment}`),
       apiFetch<MeResponse>('/auth/me'),
     ]);
 
-    const secretEntry = listData.secrets[key];
+    const secretEntry = listData.secrets.find((s: any) => s.key === key);
     if (!secretEntry) {
       throw new Error(`Secret '${key}' not found in '${environment}'`);
     }
@@ -214,17 +236,16 @@ export async function updateSecretPermissionsCommand(
       : null;
 
     const currentSecretKey =
-      typeof secretEntry !== 'string' && secretEntry.encryptedSecretKey
+      secretEntry.encryptedSecretKey
         ? decryptAsymmetric(privateKey, secretEntry.encryptedSecretKey)
         : projectKey;
     if (!currentSecretKey) {
       throw new Error(`Missing decryptable key material for secret '${key}'`);
     }
 
-    const plaintext =
-      typeof secretEntry === 'string'
-        ? secretEntry
-        : decryptSymmetric(secretEntry.encryptedValue, currentSecretKey);
+    const plaintext = secretEntry.value
+      ? secretEntry.value
+      : decryptSymmetric(secretEntry.encryptedValue, currentSecretKey);
 
     const readUsers = parseCsv(options.readUsers);
     const writeUsers = parseCsv(options.writeUsers);
@@ -293,7 +314,18 @@ export async function pullSecretsCommand(options: { env: string }) {
     fs.writeFileSync(".env", envContent, { mode: 0o600 });
     console.log(` .env written for '${environment}' (${Object.keys(data.secrets).length} secret(s))`);
   } catch (err: any) {
-    console.error(` Failed to pull secrets: ${err.message}`);
+    if (err.isIPAllowlistError) {
+      console.log();
+      console.log(pc.red('  ✗ Access Denied: ') + pc.white('IP Address Not Whitelisted'));
+      console.log();
+      console.log(pc.dim(`  Your IP: ${pc.bold(pc.yellow(err.ip))}`));
+      console.log(pc.dim(`  ${err.message}`));
+      console.log();
+      console.log(pc.dim('  Contact the project owner to add your IP to the allowlist.'));
+      console.log();
+    } else {
+      console.error(` Failed to pull secrets: ${err.message}`);
+    }
   }
 }
 
@@ -395,6 +427,410 @@ export async function previewSecretsCommand(options: { env: string }) {
     });
   } catch (err: any) {
     console.error(` Failed to preview secrets: ${err.message}`);
+  }
+}
+
+export async function secretVersionsCommand(key: string, options: { env: string }) {
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
+  const environment = options.env || "dev";
+  assertEnvironment(environment);
+
+  console.log();
+  console.log(pc.cyan('╔══════════════════════════════════════════════════════════════════════════════╗'));
+  console.log(pc.cyan('║') + pc.bold(' Secret Version History ') + pc.cyan('                                                      ║'));
+  console.log(pc.cyan('╚══════════════════════════════════════════════════════════════════════════════╝'));
+  console.log();
+  console.log(pc.dim(`  Secret Key:    ${pc.bold(pc.white(key))}`));
+  console.log(pc.dim(`  Environment:   ${pc.bold(pc.yellow(environment))}`));
+  console.log(pc.dim(`  Project ID:    ${pc.bold(pc.gray(projectId))}`));
+  console.log();
+
+  try {
+    console.log(pc.dim('  Fetching secret information...'));
+    const listData = await apiFetch<SecretsResponse>(`/projects/${projectId}/secrets?env=${environment}`);
+    const secretEntry = listData.secrets.find((s: any) => s.key === key);
+    if (!secretEntry) {
+      console.log();
+      console.log(pc.red('  ✗ Error: ') + pc.white(`Secret '${key}' not found in '${environment}' environment`));
+      console.log();
+      return;
+    }
+
+    const secretId = secretEntry.id;
+    if (!secretId) {
+      console.log();
+      console.log(pc.red('  ✗ Error: ') + pc.white(`Secret ID not available for '${key}'`));
+      console.log();
+      return;
+    }
+
+    console.log(pc.dim('  Fetching version history...'));
+    const versionsData = await apiFetch(`/projects/${projectId}/secrets/${secretId}/versions`);
+    
+    if (!versionsData.versions || versionsData.versions.length === 0) {
+      console.log();
+      console.log(pc.yellow('  ℹ No version history found for this secret'));
+      console.log();
+      return;
+    }
+
+    console.log();
+    console.log(pc.green('  ✓ Version history retrieved successfully'));
+    console.log();
+    console.log(pc.dim('  ┌────────────────────────────────────────────────────────────────────────────┐'));
+    console.log(pc.dim('  │ ') + pc.bold('Version') + pc.dim(' │ ') + pc.bold('Created At') + pc.dim('                │ ') + pc.bold('Created By') + pc.dim('    │'));
+    console.log(pc.dim('  ├────────────────────────────────────────────────────────────────────────────┤'));
+    
+    versionsData.versions.forEach((v: any, index: number) => {
+      const date = new Date(v.created_at).toLocaleString();
+      const versionNum = pc.bold(pc.cyan(`v${v.version_number}`));
+      const createdBy = v.created_by || pc.dim('Unknown');
+      const isFirst = index === 0;
+      const isLast = index === versionsData.versions.length - 1;
+      
+      console.log(pc.dim('  │ ') + ` ${versionNum.padEnd(8)}` + pc.dim(' │ ') + `${date.padEnd(30)}` + pc.dim(' │ ') + `${createdBy.padEnd(12)}` + pc.dim(' │'));
+    });
+    
+    console.log(pc.dim('  └────────────────────────────────────────────────────────────────────────────┘'));
+    console.log();
+    console.log(pc.dim(`  Total versions: ${pc.bold(pc.white(String(versionsData.total)))}`));
+    console.log();
+  } catch (err: any) {
+    console.log();
+    if (err.isIPAllowlistError) {
+      console.log(pc.red('  ✗ Access Denied: ') + pc.white('IP Address Not Whitelisted'));
+      console.log();
+      console.log(pc.dim(`  Your IP: ${pc.bold(pc.yellow(err.ip))}`));
+      console.log(pc.dim(`  ${err.message}`));
+      console.log();
+      console.log(pc.dim('  Contact the project owner to add your IP to the allowlist.'));
+    } else {
+      console.log(pc.red('  ✗ Error: ') + pc.white(err.message));
+    }
+    console.log();
+  }
+}
+
+export async function rollbackSecretCommand(key: string, versionNumber: string, options: { env: string }) {
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
+  const environment = options.env || "dev";
+  assertEnvironment(environment);
+
+  console.log();
+  console.log(pc.cyan('╔══════════════════════════════════════════════════════════════════════════════╗'));
+  console.log(pc.cyan('║') + pc.bold(' Secret Rollback ') + pc.cyan('                                                           ║'));
+  console.log(pc.cyan('╚══════════════════════════════════════════════════════════════════════════════╝'));
+  console.log();
+  console.log(pc.dim(`  Secret Key:    ${pc.bold(pc.white(key))}`));
+  console.log(pc.dim(`  Target Version: ${pc.bold(pc.cyan(versionNumber))}`));
+  console.log(pc.dim(`  Environment:   ${pc.bold(pc.yellow(environment))}`));
+  console.log(pc.dim(`  Project ID:    ${pc.bold(pc.gray(projectId))}`));
+  console.log();
+
+  try {
+    console.log(pc.dim('  Fetching secret information...'));
+    const listData = await apiFetch<SecretsResponse>(`/projects/${projectId}/secrets?env=${environment}`);
+    const secretEntry = listData.secrets.find((s: any) => s.key === key);
+    if (!secretEntry) {
+      console.log();
+      console.log(pc.red('  ✗ Error: ') + pc.white(`Secret '${key}' not found in '${environment}' environment`));
+      console.log();
+      return;
+    }
+
+    const secretId = secretEntry.id;
+    if (!secretId) {
+      console.log();
+      console.log(pc.red('  ✗ Error: ') + pc.white(`Secret ID not available for '${key}'`));
+      console.log();
+      return;
+    }
+
+    const version = parseInt(versionNumber, 10);
+    if (isNaN(version) || version < 1) {
+      console.log();
+      console.log(pc.red('  ✗ Error: ') + pc.white(`Invalid version number: ${versionNumber}`));
+      console.log();
+      return;
+    }
+
+    console.log(pc.dim('  Rolling back secret...'));
+    await apiFetch(`/projects/${projectId}/secrets/${secretId}/rollback/${version}`, {
+      method: 'POST'
+    });
+
+    console.log();
+    console.log(pc.green('  ✓ Secret rolled back successfully'));
+    console.log();
+    console.log(pc.dim('  Details:'));
+    console.log(pc.dim(`    • Secret:    ${pc.white(key)}`));
+    console.log(pc.dim(`    • Rolled to: ${pc.cyan(`v${version}`)}`));
+    console.log(pc.dim(`    • Environment: ${pc.yellow(environment)}`));
+    console.log();
+    console.log(pc.yellow('  ⚠ Warning: This action cannot be undone. A new version has been created.'));
+    console.log();
+  } catch (err: any) {
+    console.log();
+    if (err.isIPAllowlistError) {
+      console.log(pc.red('  ✗ Access Denied: ') + pc.white('IP Address Not Whitelisted'));
+      console.log();
+      console.log(pc.dim(`  Your IP: ${pc.bold(pc.yellow(err.ip))}`));
+      console.log(pc.dim(`  ${err.message}`));
+      console.log();
+      console.log(pc.dim('  Contact the project owner to add your IP to the allowlist.'));
+    } else {
+      console.log(pc.red('  ✗ Error: ') + pc.white(err.message));
+    }
+    console.log();
+  }
+}
+
+export async function setSecretExpirationCommand(key: string, expiresAt: string, options: { env: string }) {
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
+  const environment = options.env || "dev";
+  assertEnvironment(environment);
+
+  console.log();
+  console.log(pc.cyan('╔══════════════════════════════════════════════════════════════════════════════╗'));
+  console.log(pc.cyan('║') + pc.bold(' Secret Expiration ') + pc.cyan('                                                         ║'));
+  console.log(pc.cyan('╚══════════════════════════════════════════════════════════════════════════════╝'));
+  console.log();
+  console.log(pc.dim(`  Secret Key:    ${pc.bold(pc.white(key))}`));
+  console.log(pc.dim(`  Expiration:    ${pc.bold(pc.cyan(expiresAt))}`));
+  console.log(pc.dim(`  Environment:   ${pc.bold(pc.yellow(environment))}`));
+  console.log(pc.dim(`  Project ID:    ${pc.bold(pc.gray(projectId))}`));
+  console.log();
+
+  try {
+    console.log(pc.dim('  Fetching secret information...'));
+    const listData = await apiFetch<SecretsResponse>(`/projects/${projectId}/secrets?env=${environment}`);
+    const secretEntry = listData.secrets.find((s: any) => s.key === key);
+    if (!secretEntry) {
+      console.log();
+      console.log(pc.red('  ✗ Error: ') + pc.white(`Secret '${key}' not found in '${environment}' environment`));
+      console.log();
+      return;
+    }
+
+    const secretId = secretEntry.id;
+    if (!secretId) {
+      console.log();
+      console.log(pc.red('  ✗ Error: ') + pc.white(`Secret ID not available for '${key}'`));
+      console.log();
+      return;
+    }
+
+    // Parse expiration date
+    let expiresAtValue: string | null = expiresAt.toLowerCase();
+    if (expiresAtValue === 'never' || expiresAtValue === 'null') {
+      expiresAtValue = null;
+    } else {
+      const date = new Date(expiresAt);
+      if (isNaN(date.getTime())) {
+        console.log();
+        console.log(pc.red('  ✗ Error: ') + pc.white(`Invalid expiration date format. Use ISO 8601 format (e.g., 2024-12-31T23:59:59Z) or 'never'`));
+        console.log();
+        return;
+      }
+      expiresAtValue = date.toISOString();
+    }
+
+    console.log(pc.dim('  Setting expiration...'));
+    await apiFetch(`/projects/${projectId}/secrets/${secretId}/expiration`, {
+      method: 'PATCH',
+      body: JSON.stringify({ expires_at: expiresAtValue })
+    });
+
+    console.log();
+    console.log(pc.green('  ✓ Expiration set successfully'));
+    console.log();
+    console.log(pc.dim('  Details:'));
+    console.log(pc.dim(`    • Secret:      ${pc.white(key)}`));
+    console.log(pc.dim(`    • Expires at:  ${expiresAtValue ? pc.cyan(new Date(expiresAtValue).toLocaleString()) : pc.yellow('Never')}`));
+    console.log(pc.dim(`    • Environment: ${pc.yellow(environment)}`));
+    console.log();
+    if (expiresAtValue) {
+      const timeUntil = new Date(expiresAtValue).getTime() - Date.now();
+      const days = Math.floor(timeUntil / (1000 * 60 * 60 * 24));
+      if (days > 0) {
+        console.log(pc.dim(`    • Time until:  ${pc.bold(pc.white(`${days} day${days > 1 ? 's' : ''}`))}`));
+      }
+    }
+    console.log();
+  } catch (err: any) {
+    console.log();
+    if (err.isIPAllowlistError) {
+      console.log(pc.red('  ✗ Access Denied: ') + pc.white('IP Address Not Whitelisted'));
+      console.log();
+      console.log(pc.dim(`  Your IP: ${pc.bold(pc.yellow(err.ip))}`));
+      console.log(pc.dim(`  ${err.message}`));
+      console.log();
+      console.log(pc.dim('  Contact the project owner to add your IP to the allowlist.'));
+    } else {
+      console.log(pc.red('  ✗ Error: ') + pc.white(err.message));
+    }
+    console.log();
+  }
+}
+
+export async function secretAccessLogsCommand(key: string, options: { env: string }) {
+  const config = requireProjectConfig();
+  const projectId = config.projectId;
+  const environment = options.env || "dev";
+  assertEnvironment(environment);
+
+  console.log();
+  console.log(pc.cyan('╔══════════════════════════════════════════════════════════════════════════════╗'));
+  console.log(pc.cyan('║') + pc.bold(' Secret Access Logs ') + pc.cyan('                                                         ║'));
+  console.log(pc.cyan('╚══════════════════════════════════════════════════════════════════════════════╝'));
+  console.log();
+  console.log(pc.dim(`  Secret Key:    ${pc.bold(pc.white(key))}`));
+  console.log(pc.dim(`  Environment:   ${pc.bold(pc.yellow(environment))}`));
+  console.log(pc.dim(`  Project ID:    ${pc.bold(pc.gray(projectId))}`));
+  console.log();
+
+  try {
+    console.log(pc.dim('  Fetching secret information...'));
+    const listData = await apiFetch<SecretsResponse>(`/projects/${projectId}/secrets?env=${environment}`);
+    const secretEntry = listData.secrets.find((s: any) => s.key === key);
+    if (!secretEntry) {
+      console.log();
+      console.log(pc.red('  ✗ Error: ') + pc.white(`Secret '${key}' not found in '${environment}' environment`));
+      console.log();
+      return;
+    }
+
+    const secretId = secretEntry.id;
+    if (!secretId) {
+      console.log();
+      console.log(pc.red('  ✗ Error: ') + pc.white(`Secret ID not available for '${key}'`));
+      console.log();
+      return;
+    }
+
+    console.log(pc.dim('  Fetching access logs...'));
+    const logsData = await apiFetch(`/projects/${projectId}/secrets/${secretId}/access-logs`);
+    
+    if (!logsData.logs || logsData.logs.length === 0) {
+      console.log();
+      console.log(pc.yellow('  ℹ No access logs found for this secret'));
+      console.log();
+      return;
+    }
+
+    console.log();
+    console.log(pc.green('  ✓ Access logs retrieved successfully'));
+    console.log();
+    console.log(pc.dim('  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐'));
+    console.log(pc.dim('  │ ') + pc.bold('Timestamp') + pc.dim('           │ ') + pc.bold('User') + pc.dim('       │ ') + pc.bold('Action') + pc.dim('   │ ') + pc.bold('IP Address') + pc.dim('    │ ') + pc.bold('System') + pc.dim('       │'));
+    console.log(pc.dim('  ├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤'));
+    
+    logsData.logs.forEach((log: any) => {
+      const date = new Date(log.created_at).toLocaleString();
+      const userName = log.user_name || pc.dim('Unknown');
+      const actionType = log.access_type.toUpperCase();
+      const ipAddress = log.ip_address || pc.dim('N/A');
+      
+      // Extract system info from metadata
+      const systemInfo = log.metadata?.system || {};
+      const browser = systemInfo.browser || pc.dim('Unknown');
+      const os = systemInfo.os || pc.dim('Unknown');
+      const device = systemInfo.device || pc.dim('Unknown');
+      const systemString = `${browser} / ${os} / ${device}`;
+      
+      let actionColor = pc.white;
+      if (actionType === 'READ') actionColor = pc.cyan;
+      else if (actionType === 'WRITE') actionColor = pc.green;
+      else if (actionType === 'DELETE') actionColor = pc.red;
+      else if (actionType === 'ROLLBACK') actionColor = pc.yellow;
+      
+      console.log(pc.dim('  │ ') + `${date.padEnd(22)}` + pc.dim(' │ ') + `${userName.padEnd(12)}` + pc.dim(' │ ') + `${actionColor(actionType.padEnd(8))}` + pc.dim(' │ ') + `${ipAddress.padEnd(13)}` + pc.dim(' │ ') + `${systemString.padEnd(30)}` + pc.dim(' │'));
+    });
+    
+    console.log(pc.dim('  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘'));
+    console.log();
+    console.log(pc.dim(`  Total entries: ${pc.bold(pc.white(String(logsData.total || logsData.logs.length)))}`));
+  
+    // Show access type summary
+    const summary: Record<string, number> = {};
+    logsData.logs.forEach((log: any) => {
+      const type = log.access_type.toUpperCase();
+      summary[type] = (summary[type] || 0) + 1;
+    });
+    
+    if (Object.keys(summary).length > 0) {
+      console.log();
+      console.log(pc.dim('  Access Summary:'));
+      Object.entries(summary).forEach(([type, count]) => {
+        let color = pc.white;
+        if (type === 'READ') color = pc.cyan;
+        else if (type === 'WRITE') color = pc.green;
+        else if (type === 'DELETE') color = pc.red;
+        else if (type === 'ROLLBACK') color = pc.yellow;
+        console.log(pc.dim(`    • ${color(type.padEnd(10))}: ${pc.bold(pc.white(String(count)))}`));
+      });
+    }
+
+    // Show system fingerprinting summary
+    const systemSummary: Record<string, Record<string, number>> = {};
+    logsData.logs.forEach((log: any) => {
+      const systemInfo = log.metadata?.system || {};
+      if (systemInfo.browser) {
+        if (!systemSummary.browsers) systemSummary.browsers = {};
+        systemSummary.browsers[systemInfo.browser] = (systemSummary.browsers[systemInfo.browser] || 0) + 1;
+      }
+      if (systemInfo.os) {
+        if (!systemSummary.os) systemSummary.os = {};
+        systemSummary.os[systemInfo.os] = (systemSummary.os[systemInfo.os] || 0) + 1;
+      }
+      if (systemInfo.device) {
+        if (!systemSummary.devices) systemSummary.devices = {};
+        systemSummary.devices[systemInfo.device] = (systemSummary.devices[systemInfo.device] || 0) + 1;
+      }
+    });
+
+    if (Object.keys(systemSummary).length > 0) {
+      console.log();
+      console.log(pc.dim('  System Fingerprinting Summary:'));
+      
+      if (systemSummary.browsers) {
+        console.log(pc.dim('    Browsers:'));
+        Object.entries(systemSummary.browsers).forEach(([browser, count]) => {
+          console.log(pc.dim(`      • ${pc.bold(pc.white(browser))}: ${pc.bold(pc.white(String(count)))}`));
+        });
+      }
+      
+      if (systemSummary.os) {
+        console.log(pc.dim('    Operating Systems:'));
+        Object.entries(systemSummary.os).forEach(([os, count]) => {
+          console.log(pc.dim(`      • ${pc.bold(pc.white(os))}: ${pc.bold(pc.white(String(count)))}`));
+        });
+      }
+      
+      if (systemSummary.devices) {
+        console.log(pc.dim('    Device Types:'));
+        Object.entries(systemSummary.devices).forEach(([device, count]) => {
+          console.log(pc.dim(`      • ${pc.bold(pc.white(device))}: ${pc.bold(pc.white(String(count)))}`));
+        });
+      }
+    }
+    console.log();
+  } catch (err: any) {
+    console.log();
+    if (err.isIPAllowlistError) {
+      console.log(pc.red('  ✗ Access Denied: ') + pc.white('IP Address Not Whitelisted'));
+      console.log();
+      console.log(pc.dim(`  Your IP: ${pc.bold(pc.yellow(err.ip))}`));
+      console.log(pc.dim(`  ${err.message}`));
+      console.log();
+      console.log(pc.dim('  Contact the project owner to add your IP to the allowlist.'));
+    } else {
+      console.log(pc.red('  ✗ Error: ') + pc.white(err.message));
+    }
+    console.log();
   }
 }
 

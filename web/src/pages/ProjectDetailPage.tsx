@@ -6,7 +6,7 @@ import {
   Loader2, ShieldCheck, Terminal, Search as SearchIcon, Users,
   Settings2, FileText, ShieldQuestion, User as UserIcon,
   Globe, Download, Clock, Activity, History, ArrowRightLeft, ArrowRight, UserPlus, Calendar,
-  FileUp, ShieldAlert, XCircle
+  FileUp, ShieldAlert, XCircle, Check, X, ClipboardCheck
 } from 'lucide-react';
 import { generateRandomHex, encryptSymmetric, decryptSymmetric, encryptAsymmetric, decryptAsymmetricWithKey } from '../lib/crypto';
 import { Switch } from '@/components/ui/switch';
@@ -34,7 +34,6 @@ export default function ProjectDetailPage() {
   
   const [project, setProject] = useState<any>(null);
   const [secrets, setSecrets] = useState<any[]>([]);
-  const [secretsTotal, setSecretsTotal] = useState(0);
   const [env, setEnv] = useState('dev');
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('secrets');
@@ -44,8 +43,12 @@ export default function ProjectDetailPage() {
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditLoading, setAuditLoading] = useState(false);
 
-  // Pagination for secrets
-  const { page: secretsPage, pageSize: secretsPageSize, setPage: setSecretsPage, setPageSize: setSecretsPageSize, reset: resetSecretsPage } = usePagination({ initialPageSize: 50 });
+  // Cursor-based pagination for secrets
+  const [secretsCursor, setSecretsCursor] = useState<string | null>(null);
+  const [secretsHasMore, setSecretsHasMore] = useState(false);
+  const [secretsLoadingMore, setSecretsLoadingMore] = useState(false);
+  const [secretsLimit, setSecretsLimit] = useState(50);
+  
   // Pagination for audit logs
   const { page: auditPage, pageSize: auditPageSize, setPage: setAuditPage, setPageSize: setAuditPageSize, reset: resetAuditPage } = usePagination({ initialPageSize: 50 });
 
@@ -95,15 +98,59 @@ export default function ProjectDetailPage() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsForm, setSettingsForm] = useState({ name: '', description: '', github_repo: '', offlineEnabled: false });
 
+  // Secret version history, expiration, and audit states
+  const [isVersionsOpen, setIsVersionsOpen] = useState(false);
+  const [selectedSecretForVersions, setSelectedSecretForVersions] = useState<any>(null);
+  const [secretVersions, setSecretVersions] = useState<any[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+
+  const [isExpirationOpen, setIsExpirationOpen] = useState(false);
+  const [selectedSecretForExpiration, setSelectedSecretForExpiration] = useState<any>(null);
+  const [expirationForm, setExpirationForm] = useState({ expires_at: '' });
+  const [expirationSaving, setExpirationSaving] = useState(false);
+
+  const [isAccessLogsOpen, setIsAccessLogsOpen] = useState(false);
+  const [selectedSecretForAccessLogs, setSelectedSecretForAccessLogs] = useState<any>(null);
+  const [secretAccessLogs, setSecretAccessLogs] = useState<any[]>([]);
+  const [accessLogsLoading, setAccessLogsLoading] = useState(false);
+
+  // IP Allowlist states
+  const [isIPAllowlistOpen, setIsIPAllowlistOpen] = useState(false);
+  const [ipAllowlist, setIPAllowlist] = useState<any[]>([]);
+  const [ipAllowlistLoading, setIPAllowlistLoading] = useState(false);
+  const [newIPForm, setNewIPForm] = useState({ ip_address: '', ip_range: '', description: '' });
+  const [addingIP, setAddingIP] = useState(false);
+
+  // Secret Access Requests (Approvals) states
+  const [accessRequests, setAccessRequests] = useState<any[]>([]);
+  const [accessRequestsLoading, setAccessRequestsLoading] = useState(false);
+  const [accessDuration] = useState('1h');
+  const [processingRequest, setProcessingRequest] = useState(false);
+
+  // Secret Templates states
+  const [secretTemplates, setSecretTemplates] = useState<any[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+  const [isTemplateDialogOpen, setIsTemplateDialogOpen] = useState(false);
+  const [newTemplateForm, setNewTemplateForm] = useState({ name: '', description: '', template_data: {} });
+  const [creatingTemplate, setCreatingTemplate] = useState(false);
+
+  // Access Reviews states
+  const [accessReviews, setAccessReviews] = useState<any[]>([]);
+  const [accessReviewsLoading, setAccessReviewsLoading] = useState(false);
+  const [isReviewDialogOpen, setIsReviewDialogOpen] = useState(false);
+  const [newReviewForm, setNewReviewForm] = useState({ name: '', description: '', reviewType: 'quarterly' });
+  const [creatingReview, setCreatingReview] = useState(false);
+
   useEffect(() => {
     if (id) {
       loadData();
     }
-  }, [id, env, secretsPage, secretsPageSize]);
+  }, [id, env, secretsCursor, secretsLimit]);
 
-  // Reset secrets page when env changes
+  // Reset secrets cursor when env changes
   useEffect(() => {
-    resetSecretsPage();
+    setSecretsCursor(null);
+    setSecretsHasMore(false);
   }, [env]);  
 
   // Reset audit page when tab changes to audit
@@ -111,7 +158,35 @@ export default function ProjectDetailPage() {
     if (activeTab === 'audit') {
       resetAuditPage();
     }
-  }, [activeTab]);  
+  }, [activeTab]);
+
+  // Load IP allowlist when tab changes to ip-allowlist
+  useEffect(() => {
+    if (activeTab === 'ip-allowlist' && id) {
+      loadIPAllowlist();
+    }
+  }, [activeTab, id]);
+
+  // Load access requests when tab changes to access-requests
+  useEffect(() => {
+    if (activeTab === 'access-requests' && id) {
+      loadAccessRequests();
+    }
+  }, [activeTab, id]);
+
+  // Load secret templates when tab changes to templates
+  useEffect(() => {
+    if (activeTab === 'templates' && id) {
+      loadSecretTemplates();
+    }
+  }, [activeTab, id]);
+
+  // Load access reviews when tab changes to access-reviews
+  useEffect(() => {
+    if (activeTab === 'access-reviews' && id) {
+      loadAccessReviews();
+    }
+  }, [activeTab, id]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -125,8 +200,8 @@ export default function ProjectDetailPage() {
         offlineEnabled: pData.project.offlineEnabled ?? pData.project.offline_enabled ?? false,
       });
       setProjectMembers(pData.members || []);
-      const sData = await api.listSecrets(id!, env, secretsPage, secretsPageSize) as any;
-      setSecretsTotal(sData.total ?? (sData.secrets?.length ?? 0));
+      const sData = await api.listSecrets(id!, env, { cursor: secretsCursor ?? undefined, limit: secretsLimit }) as any;
+      setSecretsHasMore(sData.hasMore ?? false);
       
       const decryptedSecrets = await Promise.all((sData.secrets || []).map(async (s: any) => {
         if (s.hasSecretGrants && s.encryptedSecretKey && user?.privateKey) {
@@ -158,7 +233,7 @@ export default function ProjectDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [id, env, secretsPage, secretsPageSize, user, currentOrg, currentOrgRole]);
+  }, [id, env, secretsCursor, secretsLimit, user, currentOrg, currentOrgRole]);
 
   const handleSearch = async (q: string) => {
     setUserQuery(q);
@@ -174,6 +249,35 @@ export default function ProjectDetailPage() {
       console.error(err);
     } finally {
       setIsSearching(false);
+    }
+  };
+
+  const loadMoreSecrets = async () => {
+    if (secretsLoadingMore || !secretsHasMore || !id) return;
+    setSecretsLoadingMore(true);
+    try {
+      const sData = await api.listSecrets(id, env, { cursor: secretsCursor ?? undefined, limit: secretsLimit }) as any;
+      const newSecrets = sData.secrets || [];
+      const decryptedSecrets = await Promise.all(newSecrets.map(async (s: any) => {
+        if (s.hasSecretGrants && s.encryptedSecretKey && user?.privateKey) {
+          try {
+            const secretKeyHex = await decryptAsymmetricWithKey(user.privateKey, s.encryptedSecretKey);
+            s.value = await decryptSymmetric(s.encryptedValue, secretKeyHex);
+          } catch (e) {
+            s.value = "DECRYPTION_ERROR";
+          }
+        } else if (!s.value && s.encryptedValue) {
+          s.value = "NO_ACCESS";
+        }
+        return s;
+      }));
+      setSecrets(prev => [...prev, ...decryptedSecrets]);
+      setSecretsHasMore(sData.hasMore ?? false);
+      setSecretsCursor(sData.nextCursor);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setSecretsLoadingMore(false);
     }
   };
 
@@ -219,11 +323,11 @@ export default function ProjectDetailPage() {
         for (const e of environments) {
           try {
             setOperationStatus(`Fetching existing secrets for ${e}...`);
-            // Paginate through ALL secrets — default limit is 50 which would miss secrets beyond page 1
-            let offset = 0;
+            // Paginate through ALL secrets using cursor-based pagination
+            let cursor: string | undefined = undefined;
             const PAGE_SIZE = 200;
             while (true) {
-              const sData = await api.listSecrets(id!, e, Math.floor(offset / PAGE_SIZE) + 1, PAGE_SIZE) as any;
+              const sData = await api.listSecrets(id!, e, { cursor, limit: PAGE_SIZE }) as any;
               const pageSecrets: any[] = sData.secrets || [];
               for (const s of pageSecrets) {
                 if (s.hasSecretGrants && s.encryptedSecretKey) {
@@ -241,9 +345,9 @@ export default function ProjectDetailPage() {
                   }
                 }
               }
-              // Stop if we got fewer than PAGE_SIZE — no more pages
-              if (pageSecrets.length < PAGE_SIZE) break;
-              offset += PAGE_SIZE;
+              // Stop if no more pages
+              if (!sData.hasMore) break;
+              cursor = sData.nextCursor;
             }
           } catch (err) {
             console.warn(`Failed to list secrets for env ${e}`);
@@ -569,6 +673,230 @@ export default function ProjectDetailPage() {
     toast({ title: "Copied to Clipboard" });
   };
 
+  // Secret version history handlers
+  const handleLoadVersions = async (secret: any) => {
+    setSelectedSecretForVersions(secret);
+    setVersionsLoading(true);
+    setIsVersionsOpen(true);
+    try {
+      const data = await api.getSecretVersions(id!, secret.id);
+      setSecretVersions(data.versions || []);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setVersionsLoading(false);
+    }
+  };
+
+  const handleRollback = async (versionNumber: number) => {
+    if (!selectedSecretForVersions) return;
+    if (!confirm(`Rollback secret '${selectedSecretForVersions.key}' to version ${versionNumber}? This cannot be undone.`)) return;
+    try {
+      await api.rollbackSecret(id!, selectedSecretForVersions.id, versionNumber);
+      await loadData();
+      setIsVersionsOpen(false);
+      toast({ title: "Secret Rolled Back" });
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
+  };
+
+  // Secret expiration handlers
+  const handleOpenExpiration = (secret: any) => {
+    setSelectedSecretForExpiration(secret);
+    setExpirationForm({ expires_at: secret.expires_at ? new Date(secret.expires_at).toISOString().slice(0, 16) : '' });
+    setIsExpirationOpen(true);
+  };
+
+  const handleSetExpiration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSecretForExpiration) return;
+    setExpirationSaving(true);
+    try {
+      const expiresAt = expirationForm.expires_at ? new Date(expirationForm.expires_at).toISOString() : null;
+      await api.setSecretExpiration(id!, selectedSecretForExpiration.id, expiresAt);
+      await loadData();
+      setIsExpirationOpen(false);
+      toast({ title: "Expiration Updated" });
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setExpirationSaving(false);
+    }
+  };
+
+  // Secret access logs handlers
+  const handleLoadAccessLogs = async (secret: any) => {
+    setSelectedSecretForAccessLogs(secret);
+    setAccessLogsLoading(true);
+    setIsAccessLogsOpen(true);
+    try {
+      const data = await api.getSecretAccessLogs(id!, secret.id);
+      setSecretAccessLogs(data.logs || []);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setAccessLogsLoading(false);
+    }
+  };
+
+  // IP Allowlist handlers
+  const loadIPAllowlist = async () => {
+    setIPAllowlistLoading(true);
+    try {
+      const data = await api.listIPAllowlist(id!);
+      setIPAllowlist(data.entries || []);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setIPAllowlistLoading(false);
+    }
+  };
+
+  const handleAddIP = async () => {
+    setAddingIP(true);
+    try {
+      await api.addIPToAllowlist(id!, newIPForm);
+      toast({ title: "IP Added", description: "IP address added to allowlist" });
+      setNewIPForm({ ip_address: '', ip_range: '', description: '' });
+      setIsIPAllowlistOpen(false);
+      await loadIPAllowlist();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setAddingIP(false);
+    }
+  };
+
+  const handleRemoveIP = async (entryId: string) => {
+    if (!confirm('Remove this IP from allowlist?')) return;
+    try {
+      await api.removeIPFromAllowlist(id!, entryId);
+      toast({ title: "IP Removed", description: "IP address removed from allowlist" });
+      await loadIPAllowlist();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
+  };
+
+  // Access Requests handlers
+  const loadAccessRequests = async () => {
+    setAccessRequestsLoading(true);
+    try {
+      const data = await api.listSecretAccessRequests(id!);
+      setAccessRequests(data.requests || []);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setAccessRequestsLoading(false);
+    }
+  };
+
+  const handleApproveRequest = async (requestId: string, grantJIT: boolean = false) => {
+    setProcessingRequest(true);
+    try {
+      await api.approveSecretAccessRequest(id!, requestId, "", grantJIT ? accessDuration : undefined);
+      toast({ title: "Request Approved", description: grantJIT ? `Access granted for ${accessDuration}` : "Access granted" });
+      await loadAccessRequests();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setProcessingRequest(false);
+    }
+  };
+
+  const handleDenyRequest = async (requestId: string) => {
+    setProcessingRequest(true);
+    try {
+      await api.denySecretAccessRequest(id!, requestId, "");
+      toast({ title: "Request Denied", description: "Access request has been denied" });
+      await loadAccessRequests();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setProcessingRequest(false);
+    }
+  };
+
+  // Secret Templates handlers
+  const loadSecretTemplates = async () => {
+    setTemplatesLoading(true);
+    try {
+      const data = await api.listSecretTemplates(id!);
+      setSecretTemplates(data.templates || []);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setTemplatesLoading(false);
+    }
+  };
+
+  const handleCreateTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingTemplate(true);
+    try {
+      await api.createSecretTemplate(id!, newTemplateForm);
+      toast({ title: "Template Created", description: "Secret template created successfully" });
+      setIsTemplateDialogOpen(false);
+      setNewTemplateForm({ name: '', description: '', template_data: {} });
+      await loadSecretTemplates();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setCreatingTemplate(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (templateId: string) => {
+    if (!confirm('Delete this template?')) return;
+    try {
+      await api.deleteSecretTemplate(id!, templateId);
+      toast({ title: "Template Deleted", description: "Secret template deleted" });
+      await loadSecretTemplates();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
+  };
+
+  // Access Reviews handlers
+  const loadAccessReviews = async () => {
+    setAccessReviewsLoading(true);
+    try {
+      const data = await api.listAccessReviews(id!);
+      setAccessReviews(data.reviews || []);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setAccessReviewsLoading(false);
+    }
+  };
+
+  const handleCreateReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingReview(true);
+    try {
+      await api.createAccessReview(id!, newReviewForm);
+      toast({ title: "Review Created", description: "Access review created successfully" });
+      setIsReviewDialogOpen(false);
+      setNewReviewForm({ name: '', description: '', reviewType: 'quarterly' });
+      await loadAccessReviews();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setCreatingReview(false);
+    }
+  };
+
+  const handleCompleteReview = async (reviewId: string) => {
+    try {
+      await api.completeAccessReview(id!, reviewId, {}, "");
+      toast({ title: "Review Completed", description: "Access review has been completed" });
+      await loadAccessReviews();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
+  };
+
   const filteredSecrets = secrets.filter(s => s.key.toLowerCase().includes(search.toLowerCase()));
 
   if (loading && !project) return (
@@ -616,10 +944,14 @@ export default function ProjectDetailPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="h-auto justify-start gap-2 rounded-xl border border-border bg-muted/10 p-1 mb-2">
+        <TabsList className="h-auto justify-start gap-2 rounded-xl border border-border bg-muted/10 p-1 mb-2 flex flex-wrap">
           <TabsTrigger value="secrets" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Secrets</TabsTrigger>
           <TabsTrigger value="audit" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Audit Logs</TabsTrigger>
           <TabsTrigger value="team" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Team</TabsTrigger>
+          <TabsTrigger value="ip-allowlist" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">IP Allowlist</TabsTrigger>
+          <TabsTrigger value="access-requests" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Access Requests</TabsTrigger>
+          <TabsTrigger value="templates" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Templates</TabsTrigger>
+          <TabsTrigger value="access-reviews" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Access Reviews</TabsTrigger>
         </TabsList>
       </Tabs>
 
@@ -815,6 +1147,17 @@ export default function ProjectDetailPage() {
                               <TrashIcon size={16} />
                            </Button>
                          )}
+                         <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground/30 hover:text-primary hover:bg-primary/5 transition-all opacity-0 group-hover:opacity-100" onClick={() => handleLoadVersions(secret)} title="Version History">
+                            <History size={14} />
+                         </Button>
+                         {isProjectOwnerOrAdmin && (
+                           <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground/30 hover:text-amber-500 hover:bg-amber-500/5 transition-all opacity-0 group-hover:opacity-100" onClick={() => handleOpenExpiration(secret)} title="Set Expiration">
+                              <Calendar size={14} />
+                           </Button>
+                         )}
+                         <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground/30 hover:text-blue-500 hover:bg-blue-500/5 transition-all opacity-0 group-hover:opacity-100" onClick={() => handleLoadAccessLogs(secret)} title="Access Logs">
+                            <Activity size={14} />
+                         </Button>
                      </div>
                   </TableCell>
                 </TableRow>
@@ -823,18 +1166,26 @@ export default function ProjectDetailPage() {
           </Table>
         </div>
 
-        {/* Secrets pagination */}
-        {secretsTotal > secretsPageSize && (
+        {/* Secrets pagination - cursor-based */}
+        {secretsHasMore && (
           <div className="px-6 py-3 border-t border-border bg-muted/5">
-            <Pagination
-              page={secretsPage}
-              total={secretsTotal}
-              pageSize={secretsPageSize}
-              onPageChange={setSecretsPage}
-              onPageSizeChange={setSecretsPageSize}
-              pageSizeOptions={[25, 50, 100]}
-              loading={loading}
-            />
+            <div className="flex items-center justify-between">
+              <Button
+                variant="outline"
+                onClick={loadMoreSecrets}
+                disabled={secretsLoadingMore}
+                className="w-full"
+              >
+                {secretsLoadingMore ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Loading more...
+                  </>
+                ) : (
+                  'Load More Secrets'
+                )}
+              </Button>
+            </div>
           </div>
         )}
       </Card>
@@ -928,6 +1279,244 @@ export default function ProjectDetailPage() {
                 </div>
               )}
            </Card>
+        </div>
+      ) : activeTab === 'ip-allowlist' ? (
+        <div className="space-y-6">
+          <Card className="rounded-xl bg-card border-border shadow-sm overflow-hidden p-6">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-end mb-8 gap-4">
+              <div className="space-y-2">
+                <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shadow-sm">
+                  <ShieldCheck className="size-5" />
+                </div>
+                <h3 className="text-2xl font-bold tracking-tight">IP Allowlist</h3>
+                <p className="text-muted-foreground text-sm italic max-w-xl">Manage which IP addresses can access this project's API.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={() => loadIPAllowlist()} disabled={ipAllowlistLoading} variant="outline" className="rounded-lg h-9 px-4 border-border bg-background hover:bg-muted/80 font-bold transition-all text-xs">
+                  {ipAllowlistLoading ? <Loader2 className="animate-spin size-4 mr-2" /> : <History className="size-4 mr-2" />} Refresh
+                </Button>
+                <Button onClick={() => setIsIPAllowlistOpen(true)} className="rounded-lg h-9 px-4 font-bold transition-all text-xs">
+                  <PlusIcon className="size-4 mr-2" /> Add IP
+                </Button>
+              </div>
+            </div>
+
+            {ipAllowlistLoading ? (
+              <div className="flex items-center justify-center py-10">
+                <Loader2 className="animate-spin size-6 text-primary" />
+              </div>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="font-bold text-xs uppercase tracking-widest">IP Address</TableHead>
+                    <TableHead className="font-bold text-xs uppercase tracking-widest">CIDR Range</TableHead>
+                    <TableHead className="font-bold text-xs uppercase tracking-widest">Description</TableHead>
+                    <TableHead className="font-bold text-xs uppercase tracking-widest">Added By</TableHead>
+                    <TableHead className="font-bold text-xs uppercase tracking-widest text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {ipAllowlist.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="text-center text-muted-foreground py-8">
+                        No IP addresses in allowlist. Add one to restrict API access.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    ipAllowlist.map((entry) => (
+                      <TableRow key={entry.id}>
+                        <TableCell className="font-mono text-sm">{entry.ip_address}</TableCell>
+                        <TableCell className="font-mono text-sm">{entry.ip_range || '-'}</TableCell>
+                        <TableCell className="text-sm">{entry.description || '-'}</TableCell>
+                        <TableCell className="text-sm">{entry.created_by}</TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => handleRemoveIP(entry.id)}
+                            className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
+                          >
+                            <TrashIcon size={16} />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            )}
+          </Card>
+        </div>
+      ) : activeTab === 'access-requests' ? (
+        <div className="space-y-6">
+          <Card className="rounded-xl bg-card border-border shadow-sm overflow-hidden p-6">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-end mb-8 gap-4">
+              <div className="space-y-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                    <ShieldQuestion className="size-5" />
+                  </div>
+                  <h3 className="text-2xl font-bold tracking-tight">Access Requests</h3>
+                </div>
+                <p className="text-muted-foreground text-sm italic max-w-xl">Review and approve secret access requests from team members.</p>
+              </div>
+              <Button onClick={() => loadAccessRequests()} disabled={accessRequestsLoading} variant="outline" className="h-9 rounded-lg px-4 border-border bg-background hover:bg-muted/80 font-bold transition-all text-xs">
+                {accessRequestsLoading ? <Loader2 className="animate-spin size-4 mr-2" /> : <History className="size-4 mr-2" />} Refresh
+              </Button>
+            </div>
+
+            {accessRequestsLoading ? (
+              <div className="flex items-center justify-center py-10">
+                <Loader2 className="animate-spin size-6 text-primary" />
+              </div>
+            ) : accessRequests.length === 0 ? (
+              <div className="text-center py-10 opacity-50">
+                <ShieldQuestion className="size-12 mx-auto mb-4 text-muted-foreground/30" />
+                <p className="text-sm font-bold uppercase tracking-widest italic">No pending access requests</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {accessRequests.map((req) => (
+                  <div key={req.id} className="flex items-center justify-between p-4 rounded-xl border border-border bg-muted/5 hover:bg-muted/10 transition-all">
+                    <div className="flex items-center gap-4">
+                      <div className="h-10 w-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center font-bold text-sm">
+                        {req.requester_name?.charAt(0) || '?'}
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-sm font-bold">{req.requester_name || req.requester_email}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {req.environment} {req.branch ? `(${req.branch})` : ''} • {new Date(req.requested_at).toLocaleDateString()}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge className={`rounded-md px-2 py-0.5 font-bold text-[8px] uppercase tracking-widest ${req.status === 'pending' ? 'bg-amber-500/10 text-amber-600' : req.status === 'approved' ? 'bg-green-500/10 text-green-600' : 'bg-red-500/10 text-red-600'}`}>
+                        {req.status}
+                      </Badge>
+                      {req.status === 'pending' && isProjectOwnerOrAdmin && (
+                        <>
+                          <Button size="sm" variant="outline" className="h-8 rounded-lg" disabled={processingRequest} onClick={() => handleApproveRequest(req.id, false)}>
+                            <Check className="size-4 mr-1" /> Approve
+                          </Button>
+                          <Button size="sm" variant="outline" className="h-8 rounded-lg" disabled={processingRequest} onClick={() => handleDenyRequest(req.id)}>
+                            <X className="size-4 mr-1" /> Deny
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+      ) : activeTab === 'templates' ? (
+        <div className="space-y-6">
+          <Card className="rounded-xl bg-card border-border shadow-sm overflow-hidden p-6">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-end mb-8 gap-4">
+              <div className="space-y-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                    <FileText className="size-5" />
+                  </div>
+                  <h3 className="text-2xl font-bold tracking-tight">Secret Templates</h3>
+                </div>
+                <p className="text-muted-foreground text-sm italic max-w-xl">Pre-defined templates for common secret types.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={() => loadSecretTemplates()} disabled={templatesLoading} variant="outline" className="h-9 rounded-lg px-4 border-border bg-background hover:bg-muted/80 font-bold transition-all text-xs">
+                  {templatesLoading ? <Loader2 className="animate-spin size-4 mr-2" /> : <History className="size-4 mr-2" />} Refresh
+                </Button>
+                <Button onClick={() => setIsTemplateDialogOpen(true)} className="h-9 rounded-lg px-4 font-bold transition-all text-xs">
+                  <PlusIcon className="size-4 mr-2" /> Add Template
+                </Button>
+              </div>
+            </div>
+
+            {templatesLoading ? (
+              <div className="flex items-center justify-center py-10">
+                <Loader2 className="animate-spin size-6 text-primary" />
+              </div>
+            ) : secretTemplates.length === 0 ? (
+              <div className="text-center py-10 opacity-50">
+                <FileText className="size-12 mx-auto mb-4 text-muted-foreground/30" />
+                <p className="text-sm font-bold uppercase tracking-widest italic">No templates created yet</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {secretTemplates.map((template) => (
+                  <div key={template.id} className="flex items-center justify-between p-4 rounded-xl border border-border bg-muted/5 hover:bg-muted/10 transition-all">
+                    <div className="space-y-1">
+                      <div className="text-sm font-bold">{template.name}</div>
+                      <div className="text-xs text-muted-foreground">{template.description || 'No description'}</div>
+                    </div>
+                    <Button size="icon" variant="ghost" className="h-8 w-8 rounded-lg text-muted-foreground/30 hover:text-destructive" onClick={() => handleDeleteTemplate(template.id)}>
+                      <TrashIcon size={16} />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+      ) : activeTab === 'access-reviews' ? (
+        <div className="space-y-6">
+          <Card className="rounded-xl bg-card border-border shadow-sm overflow-hidden p-6">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-end mb-8 gap-4">
+              <div className="space-y-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                    <ClipboardCheck className="size-5" />
+                  </div>
+                  <h3 className="text-2xl font-bold tracking-tight">Access Reviews</h3>
+                </div>
+                <p className="text-muted-foreground text-sm italic max-w-xl">Periodic access certification and review campaigns.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={() => loadAccessReviews()} disabled={accessReviewsLoading} variant="outline" className="h-9 rounded-lg px-4 border-border bg-background hover:bg-muted/80 font-bold transition-all text-xs">
+                  {accessReviewsLoading ? <Loader2 className="animate-spin size-4 mr-2" /> : <History className="size-4 mr-2" />} Refresh
+                </Button>
+                <Button onClick={() => setIsReviewDialogOpen(true)} className="h-9 rounded-lg px-4 font-bold transition-all text-xs">
+                  <PlusIcon className="size-4 mr-2" /> Create Review
+                </Button>
+              </div>
+            </div>
+
+            {accessReviewsLoading ? (
+              <div className="flex items-center justify-center py-10">
+                <Loader2 className="animate-spin size-6 text-primary" />
+              </div>
+            ) : accessReviews.length === 0 ? (
+              <div className="text-center py-10 opacity-50">
+                <ClipboardCheck className="size-12 mx-auto mb-4 text-muted-foreground/30" />
+                <p className="text-sm font-bold uppercase tracking-widest italic">No access reviews created yet</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {accessReviews.map((review) => (
+                  <div key={review.id} className="flex items-center justify-between p-4 rounded-xl border border-border bg-muted/5 hover:bg-muted/10 transition-all">
+                    <div className="space-y-1">
+                      <div className="text-sm font-bold">{review.name}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {review.review_type} • Created {new Date(review.created_at).toLocaleDateString()}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge className={`rounded-md px-2 py-0.5 font-bold text-[8px] uppercase tracking-widest ${review.status === 'completed' ? 'bg-green-500/10 text-green-600' : 'bg-amber-500/10 text-amber-600'}`}>
+                        {review.status}
+                      </Badge>
+                      {review.status === 'pending' && isProjectOwnerOrAdmin && (
+                        <Button size="sm" variant="outline" className="h-8 rounded-lg" onClick={() => handleCompleteReview(review.id)}>
+                          <Check className="size-4 mr-1" /> Complete
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
         </div>
       ) : (
          <div className="space-y-6">
@@ -1438,6 +2027,292 @@ export default function ProjectDetailPage() {
               )}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* IP Allowlist Dialog */}
+      <Dialog open={isIPAllowlistOpen} onOpenChange={setIsIPAllowlistOpen}>
+        <DialogContent className="sm:max-w-md rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
+          <div className="p-6">
+            <DialogHeader className="mb-6">
+              <div className="h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
+                <ShieldCheck size={24} />
+              </div>
+              <DialogTitle className="text-xl font-bold tracking-tight">
+                Add IP to Allowlist
+              </DialogTitle>
+              <DialogDescription className="text-sm text-muted-foreground">
+                Add an IP address or CIDR range to allowlist for this project
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={(e) => { e.preventDefault(); handleAddIP(); }} className="space-y-4">
+              <div className="space-y-2">
+                <Label className="text-xs font-bold uppercase tracking-widest">IP Address *</Label>
+                <Input
+                  value={newIPForm.ip_address}
+                  onChange={(e) => setNewIPForm({ ...newIPForm, ip_address: e.target.value })}
+                  placeholder="192.168.1.1"
+                  className="rounded-lg h-10 font-mono"
+                  required
+                />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs font-bold uppercase tracking-widest">CIDR Range (Optional)</Label>
+                <Input
+                  value={newIPForm.ip_range}
+                  onChange={(e) => setNewIPForm({ ...newIPForm, ip_range: e.target.value })}
+                  placeholder="192.168.1.0/24"
+                  className="rounded-lg h-10 font-mono"
+                />
+                <p className="text-xs text-muted-foreground">Use CIDR for range (e.g., 192.168.1.0/24)</p>
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs font-bold uppercase tracking-widest">Description</Label>
+                <Input
+                  value={newIPForm.description}
+                  onChange={(e) => setNewIPForm({ ...newIPForm, description: e.target.value })}
+                  placeholder="Office IP or CI/CD server"
+                  className="rounded-lg h-10"
+                />
+              </div>
+              <DialogFooter className="pt-4">
+                <Button type="submit" disabled={addingIP} className="w-full h-10 rounded-lg text-sm font-bold shadow-sm">
+                  {addingIP ? <Loader2 className="animate-spin size-4" /> : "Add IP"}
+                </Button>
+              </DialogFooter>
+            </form>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Secret Templates Dialog */}
+      <Dialog open={isTemplateDialogOpen} onOpenChange={setIsTemplateDialogOpen}>
+        <DialogContent className="sm:max-w-md rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
+          <div className="p-6">
+            <DialogHeader className="mb-5">
+              <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
+                <FileText size={20} />
+              </div>
+              <DialogTitle className="text-xl font-bold tracking-tight">Create Secret Template</DialogTitle>
+              <DialogDescription className="text-sm">Define a reusable template for common secret types.</DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleCreateTemplate} className="space-y-4">
+              <div>
+                <Label htmlFor="template-name" className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Template Name</Label>
+                <Input id="template-name" value={newTemplateForm.name} onChange={e => setNewTemplateForm({ ...newTemplateForm, name: e.target.value })} className="h-9 rounded-lg bg-muted/30 border-border px-4 text-sm" required />
+              </div>
+              <div>
+                <Label htmlFor="template-desc" className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Description</Label>
+                <Input id="template-desc" value={newTemplateForm.description} onChange={e => setNewTemplateForm({ ...newTemplateForm, description: e.target.value })} className="h-9 rounded-lg bg-muted/30 border-border px-4 text-sm" />
+              </div>
+              <Button type="submit" disabled={creatingTemplate} className="w-full h-10 rounded-lg font-bold">
+                {creatingTemplate ? <Loader2 className="animate-spin" /> : 'Create Template'}
+              </Button>
+            </form>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Access Reviews Dialog */}
+      <Dialog open={isReviewDialogOpen} onOpenChange={setIsReviewDialogOpen}>
+        <DialogContent className="sm:max-w-md rounded-xl p-0 border-border overflow-hidden shadow-xl bg-card">
+          <div className="p-6">
+            <DialogHeader className="mb-5">
+              <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
+                <ClipboardCheck size={20} />
+              </div>
+              <DialogTitle className="text-xl font-bold tracking-tight">Create Access Review</DialogTitle>
+              <DialogDescription className="text-sm">Start a periodic access certification campaign.</DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleCreateReview} className="space-y-4">
+              <div>
+                <Label htmlFor="review-name" className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Review Name</Label>
+                <Input id="review-name" value={newReviewForm.name} onChange={e => setNewReviewForm({ ...newReviewForm, name: e.target.value })} className="h-9 rounded-lg bg-muted/30 border-border px-4 text-sm" required />
+              </div>
+              <div>
+                <Label htmlFor="review-type" className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Review Type</Label>
+                <select id="review-type" value={newReviewForm.reviewType} onChange={e => setNewReviewForm({ ...newReviewForm, reviewType: e.target.value })} className="h-9 rounded-lg bg-muted/30 border-border px-4 text-sm w-full">
+                  <option value="quarterly">Quarterly</option>
+                  <option value="annual">Annual</option>
+                  <option value="ad-hoc">Ad-hoc</option>
+                  <option value="onboarding">Onboarding</option>
+                  <option value="offboarding">Offboarding</option>
+                </select>
+              </div>
+              <div>
+                <Label htmlFor="review-desc" className="text-sm font-bold uppercase tracking-widest text-muted-foreground ml-1">Description</Label>
+                <Textarea id="review-desc" value={newReviewForm.description} onChange={e => setNewReviewForm({ ...newReviewForm, description: e.target.value })} className="h-20 rounded-lg bg-muted/30 border-border px-4 text-sm" />
+              </div>
+              <Button type="submit" disabled={creatingReview} className="w-full h-10 rounded-lg font-bold">
+                {creatingReview ? <Loader2 className="animate-spin" /> : 'Create Review'}
+              </Button>
+            </form>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Secret Version History Dialog */}
+      <Dialog open={isVersionsOpen} onOpenChange={setIsVersionsOpen}>
+        <DialogContent className="sm:max-w-2xl rounded-2xl p-0 border-border overflow-hidden shadow-xl bg-card">
+          <div className="p-8">
+            <DialogHeader className="mb-6">
+              <div className="h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-4 shadow-sm">
+                <History size={24} />
+              </div>
+              <DialogTitle className="text-xl font-bold tracking-tight">
+                Version History: {selectedSecretForVersions?.key}
+              </DialogTitle>
+              <DialogDescription className="text-sm text-muted-foreground">
+                View and rollback to previous versions of this secret
+              </DialogDescription>
+            </DialogHeader>
+            {versionsLoading ? (
+              <div className="flex items-center justify-center py-10">
+                <Loader2 className="animate-spin size-6 text-primary" />
+              </div>
+            ) : secretVersions.length === 0 ? (
+              <div className="text-center py-10 opacity-50">
+                <p className="text-sm font-bold uppercase tracking-widest italic">No version history available</p>
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-80 overflow-y-auto">
+                {secretVersions.map((version) => (
+                  <div key={version.id} className="flex items-center justify-between p-4 rounded-xl border border-border bg-muted/5 hover:bg-muted/10 transition-all">
+                    <div className="flex items-center gap-4">
+                      <div className="h-10 w-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center font-bold text-sm">
+                        v{version.version_number}
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-sm font-bold">
+                          {new Date(version.created_at).toLocaleString()}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          by {version.created_by || 'Unknown'}
+                        </div>
+                      </div>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleRollback(version.version_number)}
+                      className="rounded-lg h-8 px-3 text-xs font-bold"
+                    >
+                      Rollback
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Secret Expiration Dialog */}
+      <Dialog open={isExpirationOpen} onOpenChange={setIsExpirationOpen}>
+        <DialogContent className="sm:max-w-md rounded-2xl p-0 border-border overflow-hidden shadow-xl bg-card">
+          <div className="p-8">
+            <DialogHeader className="mb-6">
+              <div className="h-12 w-12 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center mb-4 shadow-sm">
+                <Calendar size={24} />
+              </div>
+              <DialogTitle className="text-xl font-bold tracking-tight">
+                Set Expiration: {selectedSecretForExpiration?.key}
+              </DialogTitle>
+              <DialogDescription className="text-sm text-muted-foreground">
+                Set an expiration date for this secret. Leave empty for no expiration.
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleSetExpiration} className="space-y-4">
+              <div className="space-y-2">
+                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground ml-1.5">
+                  Expiration Date
+                </Label>
+                <Input
+                  type="datetime-local"
+                  className="h-10 rounded-lg bg-muted/10 border-border font-mono text-sm"
+                  value={expirationForm.expires_at}
+                  onChange={(e) => setExpirationForm({ expires_at: e.target.value })}
+                />
+              </div>
+              <DialogFooter className="pt-4">
+                <Button
+                  type="submit"
+                  disabled={expirationSaving}
+                  className="w-full h-10 rounded-lg text-sm font-bold shadow-sm"
+                >
+                  {expirationSaving ? (
+                    <div className="flex items-center gap-2">
+                      <Loader2 className="animate-spin size-4" />
+                      <span>Saving...</span>
+                    </div>
+                  ) : (
+                    "Set Expiration"
+                  )}
+                </Button>
+              </DialogFooter>
+            </form>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Secret Access Logs Dialog */}
+      <Dialog open={isAccessLogsOpen} onOpenChange={setIsAccessLogsOpen}>
+        <DialogContent className="sm:max-w-3xl rounded-2xl p-0 border-border overflow-hidden shadow-xl bg-card">
+          <div className="p-8">
+            <DialogHeader className="mb-6">
+              <div className="h-12 w-12 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center mb-4 shadow-sm">
+                <Activity size={24} />
+              </div>
+              <DialogTitle className="text-xl font-bold tracking-tight">
+                Access Logs: {selectedSecretForAccessLogs?.key}
+              </DialogTitle>
+              <DialogDescription className="text-sm text-muted-foreground">
+                Granular audit log showing who accessed this secret and when
+              </DialogDescription>
+            </DialogHeader>
+            {accessLogsLoading ? (
+              <div className="flex items-center justify-center py-10">
+                <Loader2 className="animate-spin size-6 text-primary" />
+              </div>
+            ) : secretAccessLogs.length === 0 ? (
+              <div className="text-center py-10 opacity-50">
+                <p className="text-sm font-bold uppercase tracking-widest italic">No access logs available</p>
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-96 overflow-y-auto">
+                {secretAccessLogs.map((log) => (
+                  <div key={log.id} className="flex items-center justify-between p-4 rounded-xl border border-border bg-muted/5">
+                    <div className="flex items-center gap-4">
+                      <div className={`h-10 w-10 rounded-lg flex items-center justify-center font-bold text-sm ${
+                        log.access_type === 'read' ? 'bg-amber-500/10 text-amber-500' :
+                        log.access_type === 'write' ? 'bg-primary/10 text-primary' :
+                        log.access_type === 'delete' ? 'bg-destructive/10 text-destructive' :
+                        'bg-blue-500/10 text-blue-500'
+                      }`}>
+                        {log.access_type === 'read' ? <EyeIcon size={16} /> :
+                         log.access_type === 'write' ? <Pencil size={16} /> :
+                         log.access_type === 'delete' ? <TrashIcon size={16} /> :
+                         <History size={16} />}
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-sm font-bold">
+                          {log.user_name}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {log.access_type.toUpperCase()} • {new Date(log.created_at).toLocaleString()}
+                        </div>
+                        {log.ip_address && (
+                          <div className="text-xs text-muted-foreground font-mono">
+                            IP: {log.ip_address}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>

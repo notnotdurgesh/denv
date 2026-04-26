@@ -46,7 +46,19 @@ export async function request(method: string, path: string, body?: any) {
         try {
           const data = JSON.parse(bodyText);
           if (data.error) err = data.error;
-        } catch {}
+          // Handle IP allowlist errors specifically
+          if (res.status === 403 && data.error === 'IP address not whitelisted') {
+            const ipError = new Error(data.error) as any;
+            ipError.isIPAllowlistError = true;
+            ipError.ip = data.ip;
+            ipError.message = data.message;
+            throw ipError;
+          }
+        } catch (e) {
+          if ((e as any)?.isIPAllowlistError) {
+            throw e;
+          }
+        }
         if (attempt <= maxRetries && isRetryableStatus(res.status)) {
           await delay(attempt * 250);
           continue;
@@ -101,13 +113,14 @@ export const api = {
   pullSecrets: (
     projectId: string,
     env: string,
-    options: { limit?: number; offset?: number; prefix?: string; search?: string } = {},
+    options: { limit?: number; offset?: number; prefix?: string; search?: string; branch?: string } = {},
   ) => {
     const params = new URLSearchParams({ env });
     if (options.limit !== undefined) params.set("limit", String(options.limit));
     if (options.offset !== undefined) params.set("offset", String(options.offset));
     if (options.prefix) params.set("prefix", options.prefix);
     if (options.search) params.set("search", options.search);
+    if (options.branch) params.set("branch", options.branch);
     return request("GET", `/projects/${projectId}/secrets/pull?${params.toString()}`) as Promise<{
       secrets: Record<string, string>;
       limit: number;
@@ -118,13 +131,14 @@ export const api = {
   runSecrets: (
     projectId: string,
     env: string,
-    options: { limit?: number; offset?: number; prefix?: string; search?: string } = {},
+    options: { limit?: number; offset?: number; prefix?: string; search?: string; branch?: string } = {},
   ) => {
     const params = new URLSearchParams({ env });
     if (options.limit !== undefined) params.set("limit", String(options.limit));
     if (options.offset !== undefined) params.set("offset", String(options.offset));
     if (options.prefix) params.set("prefix", options.prefix);
     if (options.search) params.set("search", options.search);
+    if (options.branch) params.set("branch", options.branch);
     return request("GET", `/projects/${projectId}/secrets/run?${params.toString()}`) as Promise<{
       secrets: Record<string, string>;
       limit: number;

@@ -10,6 +10,11 @@ import presetRoutes from './routes/accessPresetRoutes';
 import userAssetRoutes from './routes/userAssetRoutes';
 import organizationRoutes from './routes/organizationRoutes';
 import invitationRoutes from './routes/invitationRoutes';
+import ipAllowlistRoutes from './routes/ipAllowlistRoutes';
+import secretTemplateRoutes from './routes/secretTemplateRoutes';
+import secretAccessRequestRoutes from './routes/secretAccessRequestRoutes';
+import auditLogExportRoutes from './routes/auditLogExportRoutes';
+import accessReviewRoutes from './routes/accessReviewRoutes';
 import { profilerMiddleware } from './middleware/profilerMiddleware';
 import logger from './utils/logger';
 import { requestIdMiddleware } from './utils/requestId';
@@ -164,6 +169,11 @@ app.use('/access-presets', presetRoutes);
 app.use('/user-assets', userAssetRoutes);
 app.use('/orgs', organizationRoutes);
 app.use('/invitations', invitationRoutes);
+app.use('/projects/:projectId/ip-allowlist', ipAllowlistRoutes);
+app.use('/projects/:projectId/secret-templates', secretTemplateRoutes);
+app.use('/projects/:projectId/secret-requests', secretAccessRequestRoutes);
+app.use('/projects/:projectId/audit-logs', auditLogExportRoutes);
+app.use('/projects/:projectId/access-reviews', accessReviewRoutes);
 
 // ── Global Error Handler ─────────────────────────────────────────────────────
 app.use((err: any, req: Request, res: Response, _next: any) => {

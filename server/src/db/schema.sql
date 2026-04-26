@@ -102,15 +102,60 @@ CREATE TABLE IF NOT EXISTS secrets (
     project_id      UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     user_id         UUID REFERENCES users(id) ON DELETE CASCADE,
     environment     TEXT NOT NULL CHECK (environment IN ('dev', 'staging', 'prod')),
+    branch          TEXT, -- Git branch for branch-specific secrets (e.g., 'main', 'feature/xyz', 'pr-123')
     type            TEXT NOT NULL DEFAULT 'env' CHECK (type IN ('env', 'file')),
     key             TEXT NOT NULL,
     encrypted_value JSONB NOT NULL,
     metadata        JSONB DEFAULT '{}',
     can_view        BOOLEAN NOT NULL DEFAULT TRUE,
+    expires_at      TIMESTAMPTZ,
     created_by      UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at      TIMESTAMPTZ DEFAULT now(),
     updated_at      TIMESTAMPTZ DEFAULT now(),
-    UNIQUE (project_id, environment, key, user_id) 
+    UNIQUE (project_id, environment, branch, key, user_id) 
+);
+
+-- Secret Templates (pre-defined templates for common secret types)
+CREATE TABLE IF NOT EXISTS secret_templates (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id      UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name            TEXT NOT NULL,
+    description     TEXT,
+    template_data   JSONB NOT NULL, -- Template structure with placeholder keys
+    created_by      UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at      TIMESTAMPTZ DEFAULT now(),
+    updated_at      TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (project_id, name)
+);
+
+-- Secret Access Requests (workflow for requesting secret access)
+CREATE TABLE IF NOT EXISTS secret_access_requests (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id      UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    secret_id       UUID REFERENCES secrets(id) ON DELETE CASCADE,
+    requester_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    approver_id     UUID REFERENCES users(id) ON DELETE SET NULL,
+    status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'denied', 'expired')),
+    reason          TEXT, -- Reason for request or denial
+    environment     TEXT NOT NULL,
+    branch          TEXT,
+    requested_at    TIMESTAMPTZ DEFAULT now(),
+    reviewed_at     TIMESTAMPTZ,
+    expires_at      TIMESTAMPTZ, -- Request expiration
+    access_expires_at TIMESTAMPTZ, -- Just-in-time access expiration
+    UNIQUE (project_id, secret_id, requester_id, status)
+);
+
+-- Project IP Allowlist (MongoDB-style IP whitelisting)
+CREATE TABLE IF NOT EXISTS project_ip_allowlist (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    ip_address  TEXT NOT NULL,
+    ip_range    TEXT NOT NULL, -- CIDR notation (e.g., '192.168.1.0/24')
+    description TEXT,
+    created_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (project_id, ip_address)
 );
 
 -- Secret Grants (E2EE)
@@ -122,6 +167,65 @@ CREATE TABLE IF NOT EXISTS secret_grants (
     can_write BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (secret_id, user_id)
 );
+
+-- Secret Version History
+CREATE TABLE IF NOT EXISTS secret_versions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    secret_id UUID NOT NULL REFERENCES secrets(id) ON DELETE CASCADE,
+    version_number INTEGER NOT NULL,
+    encrypted_value JSONB NOT NULL,
+    metadata JSONB DEFAULT '{}',
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (secret_id, version_number)
+);
+
+-- Secret Access Logs (Granular Permission Auditing)
+CREATE TABLE IF NOT EXISTS secret_access_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    secret_id UUID NOT NULL REFERENCES secrets(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    access_type TEXT NOT NULL CHECK (access_type IN ('read', 'write', 'delete', 'rollback')),
+    ip_address TEXT,
+    user_agent TEXT,
+    metadata JSONB DEFAULT '{}',
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_secrets_expires_at ON secrets (expires_at);
+CREATE INDEX IF NOT EXISTS idx_secrets_branch ON secrets (branch) WHERE branch IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_secret_templates_project_id ON secret_templates (project_id);
+CREATE INDEX IF NOT EXISTS idx_secret_access_requests_project_id ON secret_access_requests (project_id);
+CREATE INDEX IF NOT EXISTS idx_secret_access_requests_requester_id ON secret_access_requests (requester_id);
+CREATE INDEX IF NOT EXISTS idx_secret_access_requests_status ON secret_access_requests (status);
+
+-- Access Reviews (periodic access certification workflows)
+CREATE TABLE IF NOT EXISTS access_reviews (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id      UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name            TEXT NOT NULL,
+    description     TEXT,
+    review_type     TEXT NOT NULL DEFAULT 'quarterly' CHECK (review_type IN ('quarterly', 'annual', 'ad-hoc', 'onboarding', 'offboarding')),
+    environments    TEXT[] DEFAULT ARRAY['dev', 'staging', 'prod'],
+    reviewer_ids    UUID[] DEFAULT ARRAY[]::UUID[],
+    status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'completed', 'cancelled')),
+    findings        TEXT,
+    recommendations TEXT,
+    created_by      UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at      TIMESTAMPTZ DEFAULT now(),
+    completed_at    TIMESTAMPTZ,
+    completed_by    UUID REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_access_reviews_project_id ON access_reviews (project_id);
+CREATE INDEX IF NOT EXISTS idx_access_reviews_status ON access_reviews (status);
+CREATE INDEX IF NOT EXISTS idx_secret_versions_secret_id ON secret_versions (secret_id);
+CREATE INDEX IF NOT EXISTS idx_secret_versions_created_at ON secret_versions (created_at);
+CREATE INDEX IF NOT EXISTS idx_secret_access_logs_secret_id ON secret_access_logs (secret_id);
+CREATE INDEX IF NOT EXISTS idx_secret_access_logs_user_id ON secret_access_logs (user_id);
+CREATE INDEX IF NOT EXISTS idx_secret_access_logs_created_at ON secret_access_logs (created_at);
+CREATE INDEX IF NOT EXISTS idx_project_ip_allowlist_project_id ON project_ip_allowlist (project_id);
+CREATE INDEX IF NOT EXISTS idx_project_ip_allowlist_ip_address ON project_ip_allowlist (ip_address);
 
 -- Webhooks
 CREATE TABLE IF NOT EXISTS webhooks (

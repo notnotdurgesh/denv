@@ -89,3 +89,193 @@ export async function emailRateLimitMiddleware(req: any, res: any, next: any) {
 
   next();
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sensitive Actions Rate Limiting
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Rate limiter for secret creation/upsert operations
+ * Limits: 60 requests per minute per user per project
+ */
+export const secretUpsertRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 60,
+  message: {
+    error: 'Too many secret creation requests. Please slow down.',
+    code: 'RATE_LIMIT_EXCEEDED',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const userId = (req as any).user?.id || req.ip;
+    const projectId = req.params.projectId || 'unknown';
+    return `${userId}:${projectId}:secret-upsert`;
+  },
+  handler: (req, res) => {
+    logger.warn({ 
+      ip: req.ip, 
+      userId: (req as any).user?.id,
+      projectId: req.params.projectId 
+    }, 'Secret upsert rate limit exceeded');
+    res.status(429).json({
+      error: 'Too many secret creation requests. Please slow down.',
+      code: 'RATE_LIMIT_EXCEEDED',
+    });
+  },
+});
+
+/**
+ * Rate limiter for secret deletion operations
+ * Limits: 30 requests per minute per user per project
+ */
+export const secretDeleteRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 30,
+  message: {
+    error: 'Too many secret deletion requests. Please slow down.',
+    code: 'RATE_LIMIT_EXCEEDED',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const userId = (req as any).user?.id || req.ip;
+    const projectId = req.params.projectId || 'unknown';
+    return `${userId}:${projectId}:secret-delete`;
+  },
+  handler: (req, res) => {
+    logger.warn({ 
+      ip: req.ip, 
+      userId: (req as any).user?.id,
+      projectId: req.params.projectId 
+    }, 'Secret delete rate limit exceeded');
+    res.status(429).json({
+      error: 'Too many secret deletion requests. Please slow down.',
+      code: 'RATE_LIMIT_EXCEEDED',
+    });
+  },
+});
+
+/**
+ * Rate limiter for secret access request approvals/denials
+ * Limits: 30 requests per minute per user per project
+ */
+export const secretApprovalRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 30,
+  message: {
+    error: 'Too many approval requests. Please slow down.',
+    code: 'RATE_LIMIT_EXCEEDED',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const userId = (req as any).user?.id || req.ip;
+    const projectId = req.params.projectId || 'unknown';
+    return `${userId}:${projectId}:secret-approval`;
+  },
+  handler: (req, res) => {
+    logger.warn({ 
+      ip: req.ip, 
+      userId: (req as any).user?.id,
+      projectId: req.params.projectId 
+    }, 'Secret approval rate limit exceeded');
+    res.status(429).json({
+      error: 'Too many approval requests. Please slow down.',
+      code: 'RATE_LIMIT_EXCEEDED',
+    });
+  },
+});
+
+/**
+ * Rate limiter for bulk operations
+ * Limits: 10 requests per minute per user per project
+ */
+export const bulkOperationRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 10,
+  message: {
+    error: 'Too many bulk operations. Please slow down.',
+    code: 'RATE_LIMIT_EXCEEDED',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const userId = (req as any).user?.id || req.ip;
+    const projectId = req.params.projectId || 'unknown';
+    return `${userId}:${projectId}:bulk-ops`;
+  },
+  handler: (req, res) => {
+    logger.warn({ 
+      ip: req.ip, 
+      userId: (req as any).user?.id,
+      projectId: req.params.projectId 
+    }, 'Bulk operation rate limit exceeded');
+    res.status(429).json({
+      error: 'Too many bulk operations. Please slow down.',
+      code: 'RATE_LIMIT_EXCEEDED',
+    });
+  },
+});
+
+/**
+ * Rate limiter for member management operations
+ * Limits: 20 requests per minute per user per project
+ */
+export const memberManagementRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 20,
+  message: {
+    error: 'Too many member management requests. Please slow down.',
+    code: 'RATE_LIMIT_EXCEEDED',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const userId = (req as any).user?.id || req.ip;
+    const projectId = req.params.projectId || 'unknown';
+    return `${userId}:${projectId}:member-mgmt`;
+  },
+  handler: (req, res) => {
+    logger.warn({ 
+      ip: req.ip, 
+      userId: (req as any).user?.id,
+      projectId: req.params.projectId 
+    }, 'Member management rate limit exceeded');
+    res.status(429).json({
+      error: 'Too many member management requests. Please slow down.',
+      code: 'RATE_LIMIT_EXCEEDED',
+    });
+  },
+});
+
+/**
+ * Rate limiter for IP allowlist modifications
+ * Limits: 10 requests per minute per user per project
+ */
+export const ipAllowlistRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 10,
+  message: {
+    error: 'Too many IP allowlist modification requests. Please slow down.',
+    code: 'RATE_LIMIT_EXCEEDED',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const userId = (req as any).user?.id || req.ip;
+    const projectId = req.params.projectId || 'unknown';
+    return `${userId}:${projectId}:ip-allowlist`;
+  },
+  handler: (req, res) => {
+    logger.warn({ 
+      ip: req.ip, 
+      userId: (req as any).user?.id,
+      projectId: req.params.projectId 
+    }, 'IP allowlist rate limit exceeded');
+    res.status(429).json({
+      error: 'Too many IP allowlist modification requests. Please slow down.',
+      code: 'RATE_LIMIT_EXCEEDED',
+    });
+  },
+});
