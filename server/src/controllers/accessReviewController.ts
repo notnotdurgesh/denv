@@ -8,19 +8,32 @@ export const listAccessReviews = async (req: any, res: Response) => {
   const { status, reviewType } = req.query;
 
   try {
-    // Verify user has access
+    // Verify user has access and check permissions
     const projectCheck = await query(
-      `SELECT p.id FROM projects p
-       JOIN project_members pm ON pm.project_id = p.id
-       WHERE p.id = $1 AND pm.user_id = $2 AND ($3 = ANY(pm.environments) OR pm.environments IS NULL)`,
-      [projectId, req.user.id, 'prod']
+      `SELECT p.id, p.created_by, p.org_id FROM projects p
+       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
+       WHERE p.id = $1 AND (p.created_by = $2 OR pm.user_id = $2 OR $3 = true)`,
+      [projectId, req.user.id, req.user.is_platform_admin]
     );
     
-    const isAdmin = req.user.is_platform_admin || req.user.role === 'admin';
-    const isProjectOwner = projectCheck.rows.length > 0;
+    if (!projectCheck.rows.length) {
+      return res.status(404).json({ error: 'Project not found or access denied.' });
+    }
+    
+    // Check if user is project owner, platform admin, or org admin/owner
+    const isProjectOwner = projectCheck.rows[0].created_by === req.user.id;
+    const isPlatformAdmin = req.user.is_platform_admin;
+    
+    // Check if user is org admin/owner
+    const orgCheck = await query(
+      `SELECT role FROM organization_members 
+       WHERE org_id = $1 AND user_id = $2 AND role IN ('admin', 'owner')`,
+      [projectCheck.rows[0].org_id, req.user.id]
+    );
+    const isOrgAdminOrOwner = orgCheck.rows.length > 0;
 
-    if (!isAdmin && !isProjectOwner) {
-      return res.status(403).json({ error: 'Access denied.' });
+    if (!isProjectOwner && !isPlatformAdmin && !isOrgAdminOrOwner) {
+      return res.status(403).json({ error: 'Only project owners, org admins, or platform admins can view access reviews.' });
     }
 
     let sql = `
@@ -68,9 +81,9 @@ export const createAccessReview = async (req: any, res: Response) => {
   }
 
   try {
-    // Verify user is project owner or admin
+    // Verify user is project owner, admin, or org admin/owner
     const projectCheck = await query(
-      `SELECT p.id, p.created_by FROM projects p WHERE p.id = $1`,
+      `SELECT p.id, p.created_by, p.org_id FROM projects p WHERE p.id = $1`,
       [projectId]
     );
 
@@ -78,11 +91,20 @@ export const createAccessReview = async (req: any, res: Response) => {
       return res.status(404).json({ error: 'Project not found.' });
     }
 
-    const isOwner = projectCheck.rows[0].created_by === req.user.id;
-    const isAdmin = req.user.is_platform_admin || req.user.role === 'admin';
+    // Check if user is project owner, platform admin, or org admin/owner
+    const isProjectOwner = projectCheck.rows[0].created_by === req.user.id;
+    const isPlatformAdmin = req.user.is_platform_admin;
+    
+    // Check if user is org admin/owner
+    const orgCheck = await query(
+      `SELECT role FROM organization_members 
+       WHERE org_id = $1 AND user_id = $2 AND role IN ('admin', 'owner')`,
+      [projectCheck.rows[0].org_id, req.user.id]
+    );
+    const isOrgAdminOrOwner = orgCheck.rows.length > 0;
 
-    if (!isOwner && !isAdmin) {
-      return res.status(403).json({ error: 'Only project owners or admins can create access reviews.' });
+    if (!isProjectOwner && !isPlatformAdmin && !isOrgAdminOrOwner) {
+      return res.status(403).json({ error: 'Only project owners, org admins, or platform admins can create access reviews.' });
     }
 
     // Create the access review record
@@ -109,12 +131,32 @@ export const getAccessReview = async (req: any, res: Response) => {
 
   try {
     const reviewCheck = await query(
-      `SELECT * FROM access_reviews WHERE id = $1 AND project_id = $2`,
+      `SELECT ar.*, p.org_id FROM access_reviews ar
+       JOIN projects p ON p.id = ar.project_id
+       WHERE ar.id = $1 AND ar.project_id = $2`,
       [id, projectId]
     );
 
     if (!reviewCheck.rows.length) {
       return res.status(404).json({ error: 'Access review not found.' });
+    }
+    
+    const review = reviewCheck.rows[0];
+    
+    // Check if user is review creator, project owner, platform admin, or org admin/owner
+    const isCreator = review.created_by === req.user.id;
+    const isPlatformAdmin = req.user.is_platform_admin;
+    
+    // Check if user is org admin/owner
+    const orgCheck = await query(
+      `SELECT role FROM organization_members 
+       WHERE org_id = $1 AND user_id = $2 AND role IN ('admin', 'owner')`,
+      [review.org_id, req.user.id]
+    );
+    const isOrgAdminOrOwner = orgCheck.rows.length > 0;
+
+    if (!isCreator && !isPlatformAdmin && !isOrgAdminOrOwner) {
+      return res.status(403).json({ error: 'Only the review creator, org admins, or platform admins can view access review details.' });
     }
 
     // Get pending access requests for this review period
@@ -150,7 +192,9 @@ export const completeAccessReview = async (req: any, res: Response) => {
 
   try {
     const reviewCheck = await query(
-      `SELECT * FROM access_reviews WHERE id = $1 AND project_id = $2`,
+      `SELECT ar.*, p.org_id FROM access_reviews ar
+       JOIN projects p ON p.id = ar.project_id
+       WHERE ar.id = $1 AND ar.project_id = $2`,
       [id, projectId]
     );
 
@@ -159,11 +203,21 @@ export const completeAccessReview = async (req: any, res: Response) => {
     }
 
     const review = reviewCheck.rows[0];
-    const isOwner = review.created_by === req.user.id;
-    const isAdmin = req.user.is_platform_admin || req.user.role === 'admin';
+    
+    // Check if user is review creator, project owner, platform admin, or org admin/owner
+    const isCreator = review.created_by === req.user.id;
+    const isPlatformAdmin = req.user.is_platform_admin;
+    
+    // Check if user is org admin/owner
+    const orgCheck = await query(
+      `SELECT role FROM organization_members 
+       WHERE org_id = $1 AND user_id = $2 AND role IN ('admin', 'owner')`,
+      [review.org_id, req.user.id]
+    );
+    const isOrgAdminOrOwner = orgCheck.rows.length > 0;
 
-    if (!isOwner && !isAdmin) {
-      return res.status(403).json({ error: 'Only the review creator or admins can complete the review.' });
+    if (!isCreator && !isPlatformAdmin && !isOrgAdminOrOwner) {
+      return res.status(403).json({ error: 'Only the review creator, org admins, or platform admins can complete the review.' });
     }
 
     if (review.status !== 'pending') {
@@ -199,7 +253,9 @@ export const revokeJustInTimeAccess = async (req: any, res: Response) => {
 
   try {
     const reviewCheck = await query(
-      `SELECT * FROM access_reviews WHERE id = $1 AND project_id = $2`,
+      `SELECT ar.*, p.org_id FROM access_reviews ar
+       JOIN projects p ON p.id = ar.project_id
+       WHERE ar.id = $1 AND ar.project_id = $2`,
       [id, projectId]
     );
 
@@ -207,11 +263,22 @@ export const revokeJustInTimeAccess = async (req: any, res: Response) => {
       return res.status(404).json({ error: 'Access review not found.' });
     }
 
-    const isOwner = reviewCheck.rows[0].created_by === req.user.id;
-    const isAdmin = req.user.is_platform_admin || req.user.role === 'admin';
+    const review = reviewCheck.rows[0];
+    
+    // Check if user is review creator, project owner, platform admin, or org admin/owner
+    const isCreator = review.created_by === req.user.id;
+    const isPlatformAdmin = req.user.is_platform_admin;
+    
+    // Check if user is org admin/owner
+    const orgCheck = await query(
+      `SELECT role FROM organization_members 
+       WHERE org_id = $1 AND user_id = $2 AND role IN ('admin', 'owner')`,
+      [review.org_id, req.user.id]
+    );
+    const isOrgAdminOrOwner = orgCheck.rows.length > 0;
 
-    if (!isOwner && !isAdmin) {
-      return res.status(403).json({ error: 'Only the review creator or admins can revoke access.' });
+    if (!isCreator && !isPlatformAdmin && !isOrgAdminOrOwner) {
+      return res.status(403).json({ error: 'Only the review creator, org admins, or platform admins can revoke access.' });
     }
 
     // Get the access request

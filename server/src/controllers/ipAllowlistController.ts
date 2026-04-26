@@ -21,23 +21,32 @@ export const listIPAllowlist = async (req: any, res: Response) => {
   const { projectId } = req.params;
 
   try {
-    // Verify user has access to the project (owner, admin, or member)
+    // Verify user has access to the project and check permissions
     const projectCheck = await query(
-      `SELECT p.id, p.created_by, pm.user_id as member_id
+      `SELECT p.id, p.created_by, p.org_id, pm.user_id as member_id
        FROM projects p
        LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
        WHERE p.id = $1 AND (p.created_by = $2 OR pm.user_id = $2 OR $3 = true)`,
-      [projectId, req.user.id, req.user.is_platform_admin || req.user.role === 'admin']
+      [projectId, req.user.id, req.user.is_platform_admin]
     );
     if (!projectCheck.rows.length) {
       return res.status(404).json({ error: 'Project not found or access denied.' });
     }
 
-    const isOwner = projectCheck.rows[0].created_by === req.user.id;
-    const isAdmin = req.user.is_platform_admin || req.user.role === 'admin';
+    // Check if user is project owner, platform admin, or org admin/owner
+    const isProjectOwner = projectCheck.rows[0].created_by === req.user.id;
+    const isPlatformAdmin = req.user.is_platform_admin;
+    
+    // Check if user is org admin/owner
+    const orgCheck = await query(
+      `SELECT role FROM organization_members 
+       WHERE org_id = $1 AND user_id = $2 AND role IN ('admin', 'owner')`,
+      [projectCheck.rows[0].org_id, req.user.id]
+    );
+    const isOrgAdminOrOwner = orgCheck.rows.length > 0;
 
-    if (!isOwner && !isAdmin) {
-      return res.status(403).json({ error: 'Only project owners or admins can view IP allowlist.' });
+    if (!isProjectOwner && !isPlatformAdmin && !isOrgAdminOrOwner) {
+      return res.status(403).json({ error: 'Only project owners, org admins, or platform admins can view IP allowlist.' });
     }
 
     const result = await query(
@@ -76,22 +85,31 @@ export const addIPToAllowlist = async (req: any, res: Response) => {
   const finalIpRange = ip_range || (ip_address.includes(':') ? `${ip_address}/128` : `${ip_address}/32`);
 
   try {
-    // Verify user has access to the project (owner or admin only for modifications)
+    // Verify user has access to the project and check permissions
     const projectCheck = await query(
-      `SELECT p.id, p.created_by
+      `SELECT p.id, p.created_by, p.org_id
        FROM projects p
        WHERE p.id = $1 AND (p.created_by = $2 OR $3 = true)`,
-      [projectId, req.user.id, req.user.is_platform_admin || req.user.role === 'admin']
+      [projectId, req.user.id, req.user.is_platform_admin]
     );
     if (!projectCheck.rows.length) {
       return res.status(404).json({ error: 'Project not found or access denied.' });
     }
 
-    const isOwner = projectCheck.rows[0].created_by === req.user.id;
-    const isAdmin = req.user.is_platform_admin || req.user.role === 'admin';
+    // Check if user is project owner, platform admin, or org admin/owner
+    const isProjectOwner = projectCheck.rows[0].created_by === req.user.id;
+    const isPlatformAdmin = req.user.is_platform_admin;
+    
+    // Check if user is org admin/owner
+    const orgCheck = await query(
+      `SELECT role FROM organization_members 
+       WHERE org_id = $1 AND user_id = $2 AND role IN ('admin', 'owner')`,
+      [projectCheck.rows[0].org_id, req.user.id]
+    );
+    const isOrgAdminOrOwner = orgCheck.rows.length > 0;
 
-    if (!isOwner && !isAdmin) {
-      return res.status(403).json({ error: 'Only project owners or admins can add IP to allowlist.' });
+    if (!isProjectOwner && !isPlatformAdmin && !isOrgAdminOrOwner) {
+      return res.status(403).json({ error: 'Only project owners, org admins, or platform admins can add IP to allowlist.' });
     }
 
     // Check if IP already exists in allowlist
@@ -125,22 +143,31 @@ export const removeIPFromAllowlist = async (req: any, res: Response) => {
   const { projectId, id } = req.params;
 
   try {
-    // Verify user has access to the project (owner or admin only for modifications)
+    // Verify user has access to the project and check permissions
     const projectCheck = await query(
-      `SELECT p.id, p.created_by
+      `SELECT p.id, p.created_by, p.org_id
        FROM projects p
        WHERE p.id = $1 AND (p.created_by = $2 OR $3 = true)`,
-      [projectId, req.user.id, req.user.is_platform_admin || req.user.role === 'admin']
+      [projectId, req.user.id, req.user.is_platform_admin]
     );
     if (!projectCheck.rows.length) {
       return res.status(404).json({ error: 'Project not found or access denied.' });
     }
 
-    const isOwner = projectCheck.rows[0].created_by === req.user.id;
-    const isAdmin = req.user.is_platform_admin || req.user.role === 'admin';
+    // Check if user is project owner, platform admin, or org admin/owner
+    const isProjectOwner = projectCheck.rows[0].created_by === req.user.id;
+    const isPlatformAdmin = req.user.is_platform_admin;
+    
+    // Check if user is org admin/owner
+    const orgCheck = await query(
+      `SELECT role FROM organization_members 
+       WHERE org_id = $1 AND user_id = $2 AND role IN ('admin', 'owner')`,
+      [projectCheck.rows[0].org_id, req.user.id]
+    );
+    const isOrgAdminOrOwner = orgCheck.rows.length > 0;
 
-    if (!isOwner && !isAdmin) {
-      return res.status(403).json({ error: 'Only project owners or admins can remove IP from allowlist.' });
+    if (!isProjectOwner && !isPlatformAdmin && !isOrgAdminOrOwner) {
+      return res.status(403).json({ error: 'Only project owners, org admins, or platform admins can remove IP from allowlist.' });
     }
 
     // Get the IP entry before deleting for logging
