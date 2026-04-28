@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { query } from './db';
 import { initMigrations, runPendingMigrations, getMigrationStatus } from './migration';
+import { runSqlMigrations, getSqlMigrationStatus } from './sqlMigrations';
 import logger from '../utils/logger';
 
 async function waitForDatabase(retries = 10, delayMs = 2000) {
@@ -76,20 +77,33 @@ export async function runMigrations() {
       END $$;
     `);
 
-    // Step 3: Initialize and run versioned migrations
-    logger.info('Initializing migration tracking...');
+    // Step 3: Initialize and run versioned TypeScript migrations
+    logger.info('Initializing TypeScript migration tracking...');
     await initMigrations();
 
     const pendingCount = await runPendingMigrations();
 
-    // Log final status
+    // Log TypeScript migration status
     const status = await getMigrationStatus();
     logger.info({
       currentVersion: status.currentVersion,
       totalMigrations: status.totalMigrations,
       pending: status.pending,
       appliedNow: pendingCount,
-    }, 'Migrations completed');
+    }, 'TypeScript migrations completed');
+
+    // Step 4: Run SQL file migrations from migrations folder
+    logger.info('Running SQL file migrations...');
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const sqlPendingCount = await runSqlMigrations(migrationsDir);
+    
+    const sqlStatus = await getSqlMigrationStatus(migrationsDir);
+    logger.info({
+      sqlApplied: sqlStatus.appliedCount,
+      sqlAvailable: sqlStatus.availableCount,
+      sqlPending: sqlStatus.pendingCount,
+      sqlAppliedNow: sqlPendingCount,
+    }, 'SQL migrations completed');
 
   } catch (err: any) {
     logger.error({ err: err.message }, 'Migration failed');

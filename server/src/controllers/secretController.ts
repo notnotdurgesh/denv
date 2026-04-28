@@ -342,21 +342,22 @@ export const listSecrets = async (req: any, res: Response) => {
       // via the browser-side crypto.ts if the user holds a grant.
       // Only expose the encrypted blob when the caller has a grant to decrypt it;
       // returning ciphertext to members who cannot decrypt it is unnecessary exposure.
+      // API CONSISTENCY: All fields use camelCase for frontend compatibility.
       return {
         id: row.id,
         key: row.key,
         type: row.type,
-        user_id: row.user_id,
-        is_personal: !!row.user_id,
+        userId: row.user_id,
+        isPersonal: !!row.user_id,
         metadata: row.metadata,
         value: null,                              // always null — decryption is client-side only
         encryptedValue: grant ? row.encrypted_value : null,
         encryptedSecretKey: grant?.encrypted_secret_key || null,
         canWrite: grant?.can_write ?? false,
         hasSecretGrants: !!grant,
-        can_view: row.can_view,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
+        canView: row.can_view,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
       };
     });
 
@@ -509,7 +510,22 @@ export const upsertSecret = async (req: any, res: Response) => {
     await invalidateSecretCache(projectId, branch ? `${environment}-${branch}` : environment);
     logger.info({ userId: req.user.id, projectId, env: environment, branch }, 'Secret upserted successfully');
 
-    res.json({ secret: { ...result.rows[0], branch: result.rows[0].branch } });
+    // API CONSISTENCY: Map DB snake_case to camelCase for frontend
+    const raw = result.rows[0];
+    res.json({
+      secret: {
+        id: raw.id,
+        key: raw.key,
+        type: raw.type,
+        userId: raw.user_id,
+        environment: raw.environment,
+        branch: raw.branch,
+        metadata: raw.metadata,
+        canView: raw.can_view,
+        createdAt: raw.created_at,
+        updatedAt: raw.updated_at,
+      }
+    });
   } catch (err: any) {
     await client.query('ROLLBACK');
     logger.error({ err: err.message, projectId }, 'Secret upsert failed, transaction rolled back');
@@ -1057,15 +1073,15 @@ export const setSecretExpiration = async (req: any, res: Response) => {
       return res.status(404).json({ error: 'Secret not found.' });
     }
 
-    logAudit(req.user.id, projectId, 'secret_expiration_set', { 
-      env: result.rows[0].environment, 
+    logAudit(req.user.id, projectId, 'secret_expiration_set', {
+      env: result.rows[0].environment,
       key: result.rows[0].key,
-      expires_at: result.rows[0].expires_at 
+      expiresAt: result.rows[0].expires_at
     }, { waitForWrite: true });
     await invalidateSecretCache(projectId, result.rows[0].environment);
     logger.info({ userId: req.user.id, secretId, expires_at }, 'Secret expiration updated');
 
-    res.json({ success: true, expires_at: result.rows[0].expires_at });
+    res.json({ success: true, expiresAt: result.rows[0].expires_at });
   } catch (err: any) {
     logger.error({ err: err.message, secretId }, 'Failed to set secret expiration');
     res.status(500).json({ error: 'Internal server error.' });
@@ -1104,11 +1120,20 @@ export const getSecretAccessLogs = async (req: any, res: Response) => {
       [secretId]
     );
 
-    // Strip email for non-admins
+    // Map to camelCase and strip email for non-admins
+    const SNAKE_CAMEL: Record<string, string> = {
+      access_type: 'accessType', ip_address: 'ipAddress', user_agent: 'userAgent',
+      created_at: 'createdAt', user_name: 'userName', user_email: 'userEmail',
+    };
     const logs = result.rows.map((row: any) => {
-      if (req.user.is_platform_admin) return row;
-      const { user_email, ...safeRow } = row;
-      return safeRow;
+      const mapped: Record<string, any> = {};
+      for (const [k, v] of Object.entries(row)) {
+        mapped[SNAKE_CAMEL[k] ?? k] = v;
+      }
+      if (!req.user.is_platform_admin) {
+        delete mapped.userEmail;
+      }
+      return mapped;
     });
 
     res.json({

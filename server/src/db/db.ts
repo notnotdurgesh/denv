@@ -127,6 +127,30 @@ export function hashSessionToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
+// Audit log integrity: Compute hash for chain verification
+function computeAuditHash(
+  prevHash: string,
+  action: string,
+  timestamp: string,
+  userId: string | null,
+  metadata: any
+): string {
+  const data = prevHash + action + timestamp + (userId || '') + JSON.stringify(metadata);
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+// Get the last audit log hash for chaining
+async function getLastAuditHash(): Promise<string> {
+  try {
+    const result = await query(
+      'SELECT entry_hash FROM audit_logs ORDER BY created_at DESC LIMIT 1'
+    );
+    return result.rows[0]?.entry_hash || 'genesis';
+  } catch {
+    return 'genesis';
+  }
+}
+
 export const logAudit = async (
   userId: string | null,
   projectId: string | null,
@@ -148,28 +172,36 @@ export const logAudit = async (
       ? metadata.details
       : null;
 
+  const timestamp = new Date().toISOString();
+
   // Add request ID to metadata for tracing
   const enrichedMetadata = {
     ...metadata,
     requestId: options?.requestId || 'unknown',
-    timestamp: new Date().toISOString(),
+    timestamp,
   };
 
   const insertAuditLog = async (): Promise<void> => {
     try {
+      // Get previous hash for chain integrity
+      const prevHash = await getLastAuditHash();
+      const entryHash = computeAuditHash(prevHash, action, timestamp, userId, enrichedMetadata);
+
       await query(
         `INSERT INTO audit_logs 
-         (user_id, project_id, action, details, metadata) 
-         VALUES ($1, $2, $3, $4, $5)`,
+         (user_id, project_id, action, details, metadata, prev_hash, entry_hash) 
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
         [
           userId,
           projectId,
           action,
           details,
           JSON.stringify(enrichedMetadata),
+          prevHash,
+          entryHash,
         ],
       );
-      logger.debug({ userId, projectId, action, requestId: options?.requestId }, 'Audit log written');
+      logger.debug({ userId, projectId, action, requestId: options?.requestId }, 'Audit log written with integrity hash');
     } catch (err) {
       // Log to stderr for visibility even if logger fails
       console.error('FATAL: Audit log write failed:', err);
@@ -186,6 +218,38 @@ export const logAudit = async (
   // Default: fire-and-forget but with error handling
   // This maintains backward compatibility while ensuring errors are logged
   insertAuditLog();
+};
+
+// Verify audit log integrity by checking hash chain
+export const verifyAuditIntegrity = async (): Promise<{ valid: boolean; brokenAt?: number; total: number }> => {
+  try {
+    const result = await query(
+      'SELECT id, action, metadata, prev_hash, entry_hash, created_at FROM audit_logs ORDER BY created_at ASC'
+    );
+
+    let prevHash = 'genesis';
+    for (let i = 0; i < result.rows.length; i++) {
+      const row = result.rows[i];
+      const metadata = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata;
+      const computedHash = computeAuditHash(
+        row.prev_hash,
+        row.action,
+        metadata?.timestamp || row.created_at,
+        row.user_id,
+        metadata
+      );
+
+      if (computedHash !== row.entry_hash || row.prev_hash !== prevHash) {
+        return { valid: false, brokenAt: i, total: result.rows.length };
+      }
+      prevHash = row.entry_hash;
+    }
+
+    return { valid: true, total: result.rows.length };
+  } catch (err) {
+    logger.error({ err }, 'Audit integrity verification failed');
+    return { valid: false, total: 0 };
+  }
 };
 
 export default pool;

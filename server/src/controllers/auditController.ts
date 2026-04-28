@@ -120,14 +120,17 @@ export const listAuditLogs = async (req: any, res: Response) => {
     const result = await query(dataSql, dataParams);
 
     // Map snake_case to camelCase and strip PII for non-platform-admins
+    const SNAKE_CAMEL: Record<string, string> = {
+      created_at: 'createdAt', actor_name: 'actorName', actor_email: 'actorEmail',
+      project_name: 'projectName', org_id: 'orgId', target_user_name: 'targetUserName',
+    };
     const logs = result.rows.map((row: any) => {
-      const { target_user_name, actor_email, ...rest } = row;
-      const mapped = {
-        ...rest,
-        targetUserName: target_user_name,
-      };
-      if (req.user.is_platform_admin) {
-        return { ...mapped, actor_email };
+      const mapped: Record<string, any> = {};
+      for (const [k, v] of Object.entries(row)) {
+        mapped[SNAKE_CAMEL[k] ?? k] = v;
+      }
+      if (!req.user.is_platform_admin) {
+        delete mapped.actorEmail;
       }
       return mapped;
     });
@@ -175,7 +178,15 @@ export const getAuditStats = async (req: any, res: Response) => {
     }
 
     const result = await query(sqlQuery, params);
-    res.json({ stats: result.rows[0] });
+    const raw = result.rows[0];
+    // Map stat keys to camelCase
+    const stats = {
+      total: raw.total,
+      reads: raw.reads,
+      writes: raw.writes,
+      last24h: raw.last_24h,
+    };
+    res.json({ stats });
   } catch (err: any) {
     logger.error({ err: err.message, userId: req.user?.id }, 'Failed to get audit stats');
     res.status(500).json({ error: 'Internal server error.' });

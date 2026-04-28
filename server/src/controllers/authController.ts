@@ -172,7 +172,9 @@ export const login = async (req: Request, res: Response) => {
       return res.json({ mfaRequired: true, tempToken });
     }
 
-    const token = await createSession(user.id);
+    const ipAddress = req.ip || req.socket.remoteAddress || undefined;
+    const userAgent = req.get('user-agent') || undefined;
+    const token = await createSession(user.id, ipAddress, userAgent);
     res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
     logAudit(user.id, null, 'login', { userId: user.id });
     capture(user.id, 'user_logged_in', { mfa: false });
@@ -242,7 +244,9 @@ export const verifyMfaLogin = async (req: Request, res: Response) => {
       }
     } catch { /* ignore */ }
 
-    const token = await createSession(user.id);
+    const ipAddress = req.ip || req.socket.remoteAddress || undefined;
+    const userAgent = req.get('user-agent') || undefined;
+    const token = await createSession(user.id, ipAddress, userAgent);
     res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
     logAudit(user.id, null, 'login_mfa', { userId: user.id });
     capture(user.id, 'user_logged_in', { mfa: true });
@@ -405,6 +409,143 @@ export const completeOnboarding = async (req: any, res: Response) => {
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err: err.message, userId: req.user.id }, 'Onboarding completion failed');
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
+// MFA Backup Codes Functions
+function generateBackupCodes(): string[] {
+  const codes = [];
+  for (let i = 0; i < 10; i++) {
+    // 8-character alphanumeric, formatted XXXX-XXXX
+    const code = crypto.randomBytes(4).toString('hex').toUpperCase();
+    codes.push(`${code.slice(0, 4)}-${code.slice(4, 8)}`);
+  }
+  return codes;
+}
+
+async function hashBackupCode(code: string): Promise<string> {
+  return bcrypt.hash(code.replace('-', '').toLowerCase(), 10);
+}
+
+// POST /auth/mfa/backup-codes/generate
+export const generateMfaBackupCodes = async (req: any, res: Response) => {
+  const { code } = req.body;
+  if (!code) return res.status(400).json({ error: 'MFA code is required.' });
+
+  try {
+    // Verify current MFA code
+    const result = await query('SELECT totp_secret, mfa_enabled FROM users WHERE id = $1', [req.user.id]);
+    const user = result.rows[0];
+
+    if (!user?.mfa_enabled) {
+      return res.status(400).json({ error: 'MFA is not enabled.' });
+    }
+
+    const isValid = verify({ token: code, secret: user.totp_secret });
+    if (!isValid) {
+      return res.status(400).json({ error: 'Invalid MFA code.' });
+    }
+
+    // Delete any existing unused backup codes
+    await query('DELETE FROM user_mfa_backup_codes WHERE user_id = $1 AND used_at IS NULL', [req.user.id]);
+
+    // Generate new backup codes
+    const codes = generateBackupCodes();
+    const hashedCodes = await Promise.all(codes.map(hashBackupCode));
+
+    // Store hashed codes
+    for (const hash of hashedCodes) {
+      await query(
+        'INSERT INTO user_mfa_backup_codes (user_id, code_hash) VALUES ($1, $2)',
+        [req.user.id, hash]
+      );
+    }
+
+    logAudit(req.user.id, null, 'mfa_backup_codes_generated', { userId: req.user.id });
+    logger.info({ userId: req.user.id }, 'MFA backup codes generated');
+
+    // Return plaintext codes (only time user sees them)
+    res.json({ codes });
+  } catch (err: any) {
+    logger.error({ err: err.message, userId: req.user.id }, 'Failed to generate MFA backup codes');
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+};
+
+// POST /auth/mfa/backup-codes/verify
+export const verifyMfaBackupCode = async (req: Request, res: Response) => {
+  const { email, code } = req.body;
+  if (!email || !code) {
+    return res.status(400).json({ error: 'email and backup code are required.' });
+  }
+
+  try {
+    // Normalize the backup code
+    const normalizedCode = code.replace('-', '').toLowerCase();
+
+    // Find user
+    const userResult = await query(
+      'SELECT id, email, name, password_hash, public_key, encrypted_private_key, is_platform_admin, mfa_enabled FROM users WHERE email = $1',
+      [email]
+    );
+
+    if (!userResult.rows.length) {
+      return res.status(401).json({ error: 'Invalid credentials.' });
+    }
+
+    const user = userResult.rows[0];
+
+    if (!user.mfa_enabled) {
+      return res.status(400).json({ error: 'MFA is not enabled for this account.' });
+    }
+
+    // Find valid backup code
+    const codesResult = await query(
+      'SELECT id, code_hash FROM user_mfa_backup_codes WHERE user_id = $1 AND used_at IS NULL',
+      [user.id]
+    );
+
+    let matchedCodeId: string | null = null;
+    for (const row of codesResult.rows) {
+      const isMatch = await bcrypt.compare(normalizedCode, row.code_hash);
+      if (isMatch) {
+        matchedCodeId = row.id;
+        break;
+      }
+    }
+
+    if (!matchedCodeId) {
+      return res.status(401).json({ error: 'Invalid or already used backup code.' });
+    }
+
+    // Mark code as used
+    await query(
+      'UPDATE user_mfa_backup_codes SET used_at = now() WHERE id = $1',
+      [matchedCodeId]
+    );
+
+    // Create session
+    const token = await createSession(user.id);
+
+    logAudit(user.id, null, 'login_mfa_backup_code', { userId: user.id });
+    capture(user.id, 'user_logged_in', { mfa: true, via: 'backup_code' });
+    logger.info({ userId: user.id }, 'User logged in with MFA backup code');
+
+    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; ${cookieOptions()}`);
+    res.json({
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        isAdmin: user.is_platform_admin,
+        mfaEnabled: true,
+        isNewUser: user.is_new_user,
+        publicKey: user.public_key
+      }
+    });
+  } catch (err: any) {
+    logger.error({ err: err.message }, 'MFA backup code verification failed');
     res.status(500).json({ error: 'Internal server error.' });
   }
 };

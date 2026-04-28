@@ -270,6 +270,27 @@ export const api = {
   completeAccessReview: (projectId: string, id: string, findings?: any, recommendations?: string) =>
     request("POST", `/projects/${projectId}/access-reviews/${id}/complete`, { findings, recommendations }),
 
+  // Session Logs & Active Session Management (Admin only)
+  listSessionLogs: (options: { userId?: string; action?: string; search?: string; limit?: number; offset?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (options.userId) params.set('userId', options.userId);
+    if (options.action) params.set('action', options.action);
+    if (options.search) params.set('search', options.search);
+    if (options.limit) params.set('limit', String(options.limit));
+    if (options.offset) params.set('offset', String(options.offset));
+    return request("GET", `/session-logs?${params.toString()}`);
+  },
+  getSessionStats: () => request("GET", "/session-logs/stats"),
+  listActiveSessions: (options: { userId?: string; orgId?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (options.userId) params.set('userId', options.userId);
+    if (options.orgId) params.set('orgId', options.orgId);
+    return request("GET", `/session-logs/active?${params.toString()}`);
+  },
+  terminateSession: (sessionId: string) => 
+    request("POST", `/session-logs/${sessionId}/terminate`),
+  listMySessions: () => request("GET", "/session-logs/my-sessions"),
+
   // Custom request
   request: (method: string, path: string, body?: any) => request(method, path, body),
 };

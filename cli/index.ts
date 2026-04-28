@@ -1374,7 +1374,7 @@ dockerCommand
   .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
   .option("--image <image>", "Docker image to run")
   .option("--rm", "Remove container after exit")
-  .option("--", "...args", "Additional docker run arguments")
+  .option("--extra-args <args>", "Additional docker run arguments (passed as-is)")
   .action(async (options) => {
     const config = requireProjectConfig();
     const projectId = config.projectId;

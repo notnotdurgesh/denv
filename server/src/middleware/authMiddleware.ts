@@ -1,7 +1,26 @@
 import type { Request, Response, NextFunction } from 'express';
 import logger from '../utils/logger';
 import { getSession } from '../utils/sessionManager';
-import { query } from '../db/db';
+import { query, hashSessionToken } from '../db/db';
+
+const LAST_ACTIVE_DEBOUNCE_MS = 5 * 60 * 1000; // 5 minutes
+const lastUpdateCache = new Map<string, number>();
+
+// Cleanup old entries every hour to prevent unbounded memory growth
+setInterval(() => {
+  const now = Date.now();
+  const threshold = now - 24 * 60 * 60 * 1000; // 24 hours
+  let cleaned = 0;
+  for (const [key, timestamp] of lastUpdateCache.entries()) {
+    if (timestamp < threshold) {
+      lastUpdateCache.delete(key);
+      cleaned++;
+    }
+  }
+  if (cleaned > 0) {
+    logger.debug({ cleaned, remaining: lastUpdateCache.size }, 'Cleaned old session activity cache entries');
+  }
+}, 60 * 60 * 1000); // Run every hour
 
 const SESSION_COOKIE = 'denv_session';
 
@@ -47,6 +66,28 @@ export const requireAuth = async (req: any, res: Response, next: NextFunction) =
       is_platform_admin: session.is_platform_admin,
       role: session.is_platform_admin ? 'admin' : 'member',
     };
+
+    // Store token hash for session correlation (used by listMySessions)
+    req.sessionTokenHash = hashSessionToken(token);
+
+    // Track session activity (debounced, non-blocking)
+    try {
+      const tokenHash = hashSessionToken(token);
+      const now = Date.now();
+      const lastUpdate = lastUpdateCache.get(tokenHash);
+      
+      if (!lastUpdate || (now - lastUpdate) > LAST_ACTIVE_DEBOUNCE_MS) {
+        lastUpdateCache.set(tokenHash, now);
+        // Fire-and-forget: don't await, don't block request
+        query(
+          'UPDATE user_sessions SET last_activity_at = now() WHERE token_hash = $1 AND expires_at > now()',
+          [tokenHash]
+        ).catch(() => {}); // Silently ignore errors - this is non-critical
+      }
+    } catch {
+      // Silently ignore tracking errors
+    }
+
     next();
   } catch (err: any) {
     logger.error({ err: err.message, userId: req.user?.id }, 'Identity lookup failed');

@@ -164,7 +164,7 @@ function Show-Banner {
     Write-Host "|              Frontend uses Vite's instant HMR                |" -ForegroundColor Yellow
     Write-Host "+============================================================+" -ForegroundColor Cyan
     Write-Host ""
-    Write-Log "Press Ctrl+C to stop all services" "Warning"
+    Write-Log "Press Ctrl+C or Ctrl+Break to stop all services" "Warning"
     Write-Host ""
 }
 
@@ -177,8 +177,19 @@ function Cleanup {
     exit
 }
 
-# Handle Ctrl+C
-[Console]::TreatControlCAsInput = $true
+# Handle Ctrl+C properly
+$script:running = $true
+
+function Stop-All {
+    $script:running = $false
+    Cleanup
+}
+
+# Register for PowerShell exit event
+Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Stop-All } | Out-Null
+
+# Also handle Ctrl+Break (Ctrl+C is handled by PowerShell.Exiting)
+[Console]::TreatControlCAsInput = $false
 
 # Main execution
 Write-Log "[INIT] Starting DenV development environment with HOT RELOAD..." "Info"
@@ -198,8 +209,8 @@ try {
 
     Show-Banner
 
-    # Monitor processes and handle Ctrl+C
-    while ($true) {
+    # Monitor processes
+    while ($script:running) {
         # Check if processes are still running
         if (!$FrontendOnly -and $script:serverProcess -and $script:serverProcess.HasExited) {
             Write-Log "[WARN] Server process exited unexpectedly (code: $($script:serverProcess.ExitCode))" "Error"
@@ -213,14 +224,6 @@ try {
             Write-Log "   Restarting in 2 seconds..." "Warning"
             Start-Sleep -Seconds 2
             Start-Frontend
-        }
-
-        # Check for Ctrl+C
-        if ([Console]::KeyAvailable) {
-            $key = [Console]::ReadKey($true)
-            if ($key.Key -eq "C" -and $key.Modifiers -eq "Control") {
-                Cleanup
-            }
         }
 
         Start-Sleep -Milliseconds 500

@@ -3,6 +3,7 @@ const BASE_URL =
   process.env.DENV_SERVER_URL || "https://denv.durgeshwant.com/api";
 
 import { getSession } from "./config";
+import { version } from "../../package.json";
 
 async function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -22,6 +23,7 @@ export async function request(method: string, path: string, body?: any) {
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    "User-Agent": `denv-cli/${version} (platform: ${process.platform}; arch: ${process.arch})`,
   };
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
@@ -154,6 +156,40 @@ export const api = {
   // Expose the generic request for one-off calls (e.g. logout) without extra imports
   request: (method: string, path: string, body?: any) => request(method, path, body),
   logout: () => request("POST", "/auth/logout"),
+
+  // Session Logs & Active Session Management (Admin only)
+  listSessionLogs: (options: { userId?: string; action?: string; search?: string; limit?: number; offset?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (options.userId) params.set('userId', options.userId);
+    if (options.action) params.set('action', options.action);
+    if (options.search) params.set('search', options.search);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset !== undefined) params.set('offset', String(options.offset));
+    return request("GET", `/session-logs?${params.toString()}`) as Promise<{
+      logs: Array<any>;
+      limit: number;
+      offset: number;
+      total: number;
+      count: number;
+    }>;
+  },
+  getSessionStats: () => request("GET", "/session-logs/stats") as Promise<{ stats: any }>,
+  listActiveSessions: (options: { userId?: string; orgId?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (options.userId) params.set('userId', options.userId);
+    if (options.orgId) params.set('orgId', options.orgId);
+    return request("GET", `/session-logs/active?${params.toString()}`) as Promise<{
+      sessions: Array<any>;
+      count: number;
+      timestamp: string;
+    }>;
+  },
+  terminateSession: (sessionId: string) => 
+    request("POST", `/session-logs/${sessionId}/terminate`) as Promise<{ success: boolean; message: string }>,
+  listMySessions: () => request("GET", "/session-logs/my-sessions") as Promise<{
+    sessions: Array<any>;
+    count: number;
+  }>,
 };
 
 export async function apiFetch<T = any>(path: string, options: any = {}): Promise<T> {
@@ -179,6 +215,7 @@ export async function apiFetch<T = any>(path: string, options: any = {}): Promis
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'User-Agent': `denv-cli/${version} (platform: ${process.platform}; arch: ${process.arch})`,
     ...(options.headers || {}),
   };
   if (token) {

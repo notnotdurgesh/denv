@@ -180,13 +180,10 @@ const migrations: Migration[] = [
       logger.info('Migration 7: Removed cancelled_at column and cancelled status from invitations');
     },
   },
-  // Add new migrations here with incrementing version numbers
-  // {
-  //   version: 8,
-  //   name: 'add_new_feature',
-  //   up: async () => { /* implementation */ },
-  //   down: async () => { /* rollback */ },
-  // },
+
+  // Add new TypeScript migrations here with incrementing version numbers
+  // Note: This is depreciated and SQL file migrations in the migrations/ folder run automatically
+  // and SHOULD be preferred for schema changes
 ];
 
 /**

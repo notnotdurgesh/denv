@@ -15,6 +15,7 @@ import secretTemplateRoutes from './routes/secretTemplateRoutes';
 import secretAccessRequestRoutes from './routes/secretAccessRequestRoutes';
 import auditLogExportRoutes from './routes/auditLogExportRoutes';
 import accessReviewRoutes from './routes/accessReviewRoutes';
+import sessionLogsRoutes from './routes/sessionLogsRoutes';
 import { profilerMiddleware } from './middleware/profilerMiddleware';
 import logger from './utils/logger';
 import { requestIdMiddleware } from './utils/requestId';
@@ -174,6 +175,7 @@ app.use('/projects/:projectId/secret-templates', secretTemplateRoutes);
 app.use('/projects/:projectId/secret-requests', secretAccessRequestRoutes);
 app.use('/projects/:projectId/audit-logs', auditLogExportRoutes);
 app.use('/projects/:projectId/access-reviews', accessReviewRoutes);
+app.use('/session-logs', sessionLogsRoutes);
 
 // ── Global Error Handler ─────────────────────────────────────────────────────
 app.use((err: any, req: Request, res: Response, _next: any) => {

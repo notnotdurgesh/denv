@@ -599,8 +599,8 @@ export default function ProjectDetailPage() {
           encryptedValue,
           secretKeyGrants: secretKeyGrants.filter(Boolean),
           type: secret.type,
-          can_view: secret.can_view,
-          isPersonal: secret.is_personal
+          can_view: secret.canView,
+          isPersonal: secret.isPersonal
         });
       }
       await loadData();
@@ -704,7 +704,7 @@ export default function ProjectDetailPage() {
   // Secret expiration handlers
   const handleOpenExpiration = (secret: any) => {
     setSelectedSecretForExpiration(secret);
-    setExpirationForm({ expires_at: secret.expires_at ? new Date(secret.expires_at).toISOString().slice(0, 16) : '' });
+    setExpirationForm({ expires_at: secret.expiresAt ? new Date(secret.expiresAt).toISOString().slice(0, 16) : '' });
     setIsExpirationOpen(true);
   };
 
@@ -993,7 +993,7 @@ export default function ProjectDetailPage() {
          <Card className="p-6 rounded-2xl bg-card border-border flex items-center justify-between group shadow-[0_2px_8px_-2px_rgba(0,0,0,0.02)] transition-shadow hover:shadow-md">
             <div>
                <p className="text-xs uppercase tracking-widest text-muted-foreground font-bold mb-1.5">Project Wide</p>
-               <h4 className="text-3xl font-bold tracking-tight">{secrets.filter(s => !s.is_personal).length}</h4>
+               <h4 className="text-3xl font-bold tracking-tight">{secrets.filter(s => !s.isPersonal).length}</h4>
             </div>
              <div className="h-12 w-12 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center transition-transform group-hover:scale-105">
                 <Globe className="size-6" />
@@ -1002,7 +1002,7 @@ export default function ProjectDetailPage() {
          <Card className="p-6 rounded-2xl bg-card border-border flex items-center justify-between group shadow-[0_2px_8px_-2px_rgba(0,0,0,0.02)] transition-shadow hover:shadow-md">
             <div>
                <p className="text-xs uppercase tracking-widest text-muted-foreground font-bold mb-1.5">My Personal</p>
-               <h4 className="text-3xl font-bold tracking-tight">{secrets.filter(s => s.is_personal).length}</h4>
+               <h4 className="text-3xl font-bold tracking-tight">{secrets.filter(s => s.isPersonal).length}</h4>
             </div>
             <div className="h-12 w-12 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center transition-transform group-hover:scale-105">
                <UserIcon className="size-6" />
@@ -1066,7 +1066,7 @@ export default function ProjectDetailPage() {
                            <div className="font-mono text-sm font-bold text-foreground bg-background px-3 py-1.5 rounded-lg border border-border inline-block shadow-inner transition-all">
                               {secret.key}
                            </div>
-                           {secret.is_personal && (
+                           {secret.isPersonal && (
                               <TooltipProvider>
                                  <Tooltip>
                                     <TooltipTrigger>
@@ -1090,9 +1090,9 @@ export default function ProjectDetailPage() {
                   <TableCell className="font-mono text-xs">
                      <div className="flex items-center gap-3">
                         <div className={`px-4 py-2 rounded-lg border transition-all truncate max-w-sm font-bold shadow-inner ${revealed[secret.id] ? 'bg-background border-primary/30 text-foreground' : 'bg-muted/30 border-border text-muted-foreground/20'}`}>
-                           {revealed[secret.id] ? (secret.can_view ? (secret.type === 'file' ? '•••• ENCRYPTED ••••' : secret.value) : 'RESTRICTED') : '••••••••••••••••••••••••'}
+                           {revealed[secret.id] ? (secret.canView ? (secret.type === 'file' ? '•••• ENCRYPTED ••••' : secret.value) : 'RESTRICTED') : '••••••••••••••••••••••••'}
                         </div>
-                        {secret.can_view && (
+                        {secret.canView && (
                            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-all transform scale-95 group-hover:scale-100">
                               <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg border border-transparent hover:border-border shadow-sm" onClick={() => toggleReveal(secret.id)}>
                                  {revealed[secret.id] ? <EyeOffIcon size={14} /> : <EyeIcon size={14} />}
@@ -1116,16 +1116,16 @@ export default function ProjectDetailPage() {
                          switch that silently fails creates confusion and a false sense of control. */}
                      {isProjectOwnerOrAdmin ? (
                        <Switch
-                         checked={secret.can_view}
+                         checked={secret.canView}
                          onCheckedChange={(val) => handleUpdateVisibility(secret.id, val)}
                          className="data-[state=checked]:bg-emerald-500"
                        />
                      ) : (
                        <Badge
                          variant="outline"
-                         className={`text-xs font-bold uppercase tracking-widest ${secret.can_view ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600' : 'border-destructive/30 bg-destructive/10 text-destructive'}`}
+                         className={`text-xs font-bold uppercase tracking-widest ${secret.canView ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600' : 'border-destructive/30 bg-destructive/10 text-destructive'}`}
                        >
-                         {secret.can_view ? 'Visible' : 'Restricted'}
+                         {secret.canView ? 'Visible' : 'Restricted'}
                        </Badge>
                      )}
                   </TableCell>
@@ -1142,7 +1142,7 @@ export default function ProjectDetailPage() {
                          {/* HIGH-02 FIX: Only owners/admins can delete shared secrets.
                              Members can delete their own personal secrets (is_personal=true).
                              This mirrors the server-side deleteSecret access control. */}
-                         {(isProjectOwnerOrAdmin || secret.is_personal) && (
+                         {(isProjectOwnerOrAdmin || secret.isPersonal) && (
                            <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground/30 hover:text-destructive hover:bg-destructive/5 transition-all opacity-0 group-hover:opacity-100" onClick={() => handleDelete(secret.id)}>
                               <TrashIcon size={16} />
                            </Button>
@@ -1232,14 +1232,14 @@ export default function ProjectDetailPage() {
                               <div>
                                  <h4 className="font-bold text-base uppercase tracking-tight">{log.action.replace(/_/g, ' ')}</h4>
                                  <div className="flex items-center gap-2 text-muted-foreground font-medium mt-1">
-                                    <span className="text-foreground font-bold text-xs">{log.actor_name || 'System'}</span>
+                                    <span className="text-foreground font-bold text-xs">{log.actorName || 'System'}</span>
                                  </div>
                               </div>
                               <div className="text-right">
                                  <div className="text-xs font-bold text-foreground">
-                                    {new Date(log.created_at).toLocaleDateString()}
+                                    {new Date(log.createdAt).toLocaleDateString()}
                                  </div>
-                                 <div className="text-sm text-primary font-mono font-bold">{new Date(log.created_at).toLocaleTimeString()}</div>
+                                 <div className="text-sm text-primary font-mono font-bold">{new Date(log.createdAt).toLocaleTimeString()}</div>
                               </div>
                            </div>
                            {log.metadata && (
@@ -2284,26 +2284,26 @@ export default function ProjectDetailPage() {
                   <div key={log.id} className="flex items-center justify-between p-4 rounded-xl border border-border bg-muted/5">
                     <div className="flex items-center gap-4">
                       <div className={`h-10 w-10 rounded-lg flex items-center justify-center font-bold text-sm ${
-                        log.access_type === 'read' ? 'bg-amber-500/10 text-amber-500' :
-                        log.access_type === 'write' ? 'bg-primary/10 text-primary' :
-                        log.access_type === 'delete' ? 'bg-destructive/10 text-destructive' :
+                        log.accessType === 'read' ? 'bg-amber-500/10 text-amber-500' :
+                        log.accessType === 'write' ? 'bg-primary/10 text-primary' :
+                        log.accessType === 'delete' ? 'bg-destructive/10 text-destructive' :
                         'bg-blue-500/10 text-blue-500'
                       }`}>
-                        {log.access_type === 'read' ? <EyeIcon size={16} /> :
-                         log.access_type === 'write' ? <Pencil size={16} /> :
-                         log.access_type === 'delete' ? <TrashIcon size={16} /> :
+                        {log.accessType === 'read' ? <EyeIcon size={16} /> :
+                         log.accessType === 'write' ? <Pencil size={16} /> :
+                         log.accessType === 'delete' ? <TrashIcon size={16} /> :
                          <History size={16} />}
                       </div>
                       <div className="space-y-1">
                         <div className="text-sm font-bold">
-                          {log.user_name}
+                          {log.userName}
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          {log.access_type.toUpperCase()} • {new Date(log.created_at).toLocaleString()}
+                          {log.accessType?.toUpperCase()} • {new Date(log.createdAt).toLocaleString()}
                         </div>
-                        {log.ip_address && (
+                        {log.ipAddress && (
                           <div className="text-xs text-muted-foreground font-mono">
-                            IP: {log.ip_address}
+                            IP: {log.ipAddress}
                           </div>
                         )}
                       </div>

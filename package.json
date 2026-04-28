@@ -16,5 +16,9 @@
   "devDependencies": {
     "@types/bun": "latest",
     "turbo": "^2.9.6"
+  },
+  "dependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/mocha": "^10.0.10"
   }
 }

@@ -109,7 +109,9 @@ function decryptWithLocalKey(encryptedJson: string): string {
 
 export function saveSession(token: string) {
   ensureDirs();
-  writeSecureFile(SESSION_FILE, JSON.stringify({ token }, null, 2));
+  // SECURITY FIX: Encrypt session token at rest (parity with identity storage)
+  const encrypted = encryptWithLocalKey(JSON.stringify({ token }));
+  writeSecureFile(SESSION_FILE, JSON.stringify({ encrypted: true, data: encrypted }, null, 2));
 }
 
 export function getSession(): string {
@@ -121,7 +123,21 @@ export function getSession(): string {
   }
 
   setSecureMode(SESSION_FILE);
-  return JSON.parse(fs.readFileSync(SESSION_FILE, "utf8")).token;
+  const raw = fs.readFileSync(SESSION_FILE, "utf8");
+  const parsed = JSON.parse(raw);
+
+  // Handle both encrypted (new) and legacy plaintext format
+  if (parsed.encrypted && parsed.data) {
+    try {
+      const decrypted = decryptWithLocalKey(parsed.data);
+      return JSON.parse(decrypted).token;
+    } catch (e: any) {
+      throw new Error(`Failed to decrypt session: ${e.message}. Please run 'denv login' again.`);
+    }
+  }
+
+  // Legacy plaintext fallback (migration path)
+  return parsed.token;
 }
 
 export function getIdentity() {
