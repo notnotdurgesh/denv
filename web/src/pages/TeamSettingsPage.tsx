@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import { useOrg } from '../context/OrgContext';
-import { useAuth } from '../context/AuthContext';
 import { api } from '../api/client';
 import { useToast } from '@/hooks/use-toast';
 import { Card } from '@/components/ui/card';
@@ -32,7 +31,6 @@ import {
 
 export default function TeamSettingsPage() {
   const { currentOrg, currentOrgRole, refreshOrgs } = useOrg();
-  const { user } = useAuth();
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState('general');
   const [loading, setLoading] = useState(false);

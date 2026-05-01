@@ -42,6 +42,10 @@ redisClient.on('end', () => {
 });
 
 export async function connectRedis() {
+  if (process.env.NODE_ENV === 'test') {
+    return;
+  }
+
   if (redisClient.isOpen || isConnecting) {
     return;
   }

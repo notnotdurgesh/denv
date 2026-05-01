@@ -235,8 +235,9 @@ export async function isIPAllowed(projectId: string, clientIP: string): Promise<
       'SELECT COUNT(*) as count FROM project_ip_allowlist WHERE project_id = $1',
       [projectId]
     );
-    
-    const count = parseInt(allowlistCheck.rows[0].count, 10);
+
+    const countValue = allowlistCheck.rows?.[0]?.count;
+    const count = Number.parseInt(String(countValue ?? '0'), 10);
     
     // If no allowlist entries, allow all IPs (allowlist is optional)
     if (count === 0) {

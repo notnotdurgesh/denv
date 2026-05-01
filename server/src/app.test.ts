@@ -101,6 +101,11 @@ function buildAuthAwareHandler(
       };
     }
 
+    // Default to an empty IP allowlist unless a test explicitly overrides it.
+    if (sql.includes("FROM project_ip_allowlist") && sql.includes("COUNT(*) as count")) {
+      return { rows: [{ count: "0" }], rowCount: 1 };
+    }
+
     return inner(sql, params);
   };
 }
@@ -316,7 +321,11 @@ describe("upsertSecret — atomicity and grant validation", () => {
           body: JSON.stringify({
             environment: "prod",
             key: "DB_PASSWORD",
-            encryptedValue: { iv: "aa", content: "bb", tag: "cc" },
+            encryptedValue: {
+              iv: "00112233445566778899aabb",
+              content: "00112233445566778899aabbccddeeff",
+              tag: "00112233445566778899aabbccddeeff",
+            },
             secretKeyGrants: [],
           }),
         }),
@@ -491,7 +500,7 @@ describe("deleteSecret — ownership enforcement", () => {
 
     const response = await withStubbedQuery(
       buildAuthAwareHandler(TEST_TOKEN, regularUser, async (sql) => {
-        if (sql.includes("SELECT environment, user_id, created_by FROM secrets")) {
+        if (sql.includes("SELECT environment, branch, user_id, created_by FROM secrets")) {
           return {
             rows: [{ environment: "dev", user_id: null, created_by: "user-admin-1" }], // shared secret
           };
@@ -526,7 +535,7 @@ describe("deleteSecret — ownership enforcement", () => {
 
     const response = await withStubbedQuery(
       buildAuthAwareHandler(TEST_TOKEN, regularUser, async (sql) => {
-        if (sql.includes("SELECT environment, user_id, created_by FROM secrets")) {
+        if (sql.includes("SELECT environment, branch, user_id, created_by FROM secrets")) {
           return {
             rows: [{
               environment: "dev",
@@ -642,6 +651,6 @@ describe("bulkUpsertSecrets — input validation", () => {
 
     expect(response.status).toBe(400);
     const json = await response.json() as { error: string };
-    expect(json.error).toMatch(/maximum is 500/i);
+    expect(json.error).toMatch(/maximum is 100/i);
   });
 });
