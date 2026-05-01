@@ -20,6 +20,8 @@ import PresetsPage from "./pages/PresetsPage";
 import DocsPage from "./pages/DocsPage";
 import AuditLogsPage from "./pages/AuditLogsPage";
 import VaultPage from "./pages/VaultPage";
+import SettingsPage from "./pages/SettingsPage";
+import TeamSettingsPage from "./pages/TeamSettingsPage";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -78,6 +80,8 @@ createRoot(document.getElementById("root")!).render(
                   <Route path="/users" element={<UsersPage />} />
                   <Route path="/presets" element={<PresetsPage />} />
                   <Route path="/audit-logs" element={<AuditLogsPage />} />
+                  <Route path="/settings" element={<SettingsPage />} />
+                  <Route path="/team/settings" element={<TeamSettingsPage />} />
                 </Route>
               </Routes>
             </BrowserRouter>

@@ -1,7 +1,7 @@
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button } from './ui/button';
-import { LayoutDashboard, Users, LogOut, LockKeyhole, Tags, ShieldAlert, BookOpen, Briefcase, ChevronDown, Building2, Plus, Check, Shield, Mail, X, Loader2, Sun, Moon, Monitor } from 'lucide-react';
+import { LayoutDashboard, Users, LogOut, LockKeyhole, Tags, ShieldAlert, BookOpen, Briefcase, ChevronDown, Building2, Plus, Check, Shield, Mail, X, Loader2, Sun, Moon, Monitor, Settings, Cog } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { useOrg } from '../context/OrgContext';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator, DropdownMenuLabel } from './ui/dropdown-menu';
@@ -12,18 +12,21 @@ import { Label } from './ui/label';
 import { api } from '../api/client';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 
-const getNavItems = (isAdmin: boolean) => [
+const getNavItems = () => [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/vault', icon: Briefcase, label: 'My Vault' },
+];
+
+const getTeamItems = (isAdmin: boolean) => [
   { to: '/users', icon: Users, label: 'Team Members' },
-  // Only show Access Presets to admins/owners
   ...(isAdmin ? [{ to: '/presets', icon: Tags, label: 'Access Presets' }] : []),
-  // Only show Audit Logs to admins/owners
   ...(isAdmin ? [{ to: '/audit-logs', icon: ShieldAlert, label: 'Audit Logs' }] : []),
+  ...(isAdmin ? [{ to: '/team/settings', icon: Cog, label: 'Team Settings' }] : []),
 ];
 
 const secondaryItems = [
   { to: '/docs', icon: BookOpen, label: 'Documentation' },
+  { to: '/settings', icon: Settings, label: 'Settings' },
 ];
 
 export default function Sidebar() {
@@ -238,7 +241,7 @@ export default function Sidebar() {
             Management
           </div>
           <div className="flex flex-col gap-0.5">
-            {getNavItems(isOrgAdmin).map(item => (
+            {getNavItems().map(item => (
               <TooltipProvider key={item.to}>
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -246,6 +249,42 @@ export default function Sidebar() {
                       <NavLink
                         to={item.to}
                         end={item.to === '/dashboard'}
+                        className={({ isActive }) =>
+                          `flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
+                            isActive
+                              ? 'bg-primary/10 text-primary shadow-[0_1px_4px_-1px_rgba(var(--primary),0.1)]'
+                              : 'text-sidebar-foreground/60 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground hover:translate-x-0.5'
+                          }`
+                        }
+                      >
+                        <item.icon size={15} className="opacity-80 shrink-0" />
+                        {item.label}
+                      </NavLink>
+                    </div>
+                  </TooltipTrigger>
+                  {isOnboarding && (
+                    <TooltipContent>
+                      <p>Finish onboarding first</p>
+                    </TooltipContent>
+                  )}
+                </Tooltip>
+              </TooltipProvider>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs font-bold text-muted-foreground uppercase tracking-widest px-3 py-1.5 mb-1 opacity-50">
+            Team
+          </div>
+          <div className="flex flex-col gap-0.5">
+            {getTeamItems(isOrgAdmin).map(item => (
+              <TooltipProvider key={item.to}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <div className={isOnboarding ? "opacity-50 pointer-events-none" : ""}>
+                      <NavLink
+                        to={item.to}
                         className={({ isActive }) =>
                           `flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
                             isActive

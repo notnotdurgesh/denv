@@ -16,6 +16,7 @@ import secretAccessRequestRoutes from './routes/secretAccessRequestRoutes';
 import auditLogExportRoutes from './routes/auditLogExportRoutes';
 import accessReviewRoutes from './routes/accessReviewRoutes';
 import sessionLogsRoutes from './routes/sessionLogsRoutes';
+import rotationRoutes from './routes/rotationRoutes';
 import { profilerMiddleware } from './middleware/profilerMiddleware';
 import logger from './utils/logger';
 import { requestIdMiddleware } from './utils/requestId';
@@ -135,6 +136,16 @@ const secretPullLimiter = rateLimit({
   skip: () => process.env.NODE_ENV === 'test',
 });
 
+// SEC-01: Rate limiter for rotation endpoints to prevent DoS
+const rotationRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 10, // 10 rotations per minute per user
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many rotation requests. Please slow down.' },
+  skip: () => process.env.NODE_ENV === 'test',
+});
+
 // ── Routes ───────────────────────────────────────────────────────────────────
 
 // Health check endpoints (liveness, readiness, full health)
@@ -159,6 +170,11 @@ app.use('/auth/register', authLimiter);
 app.use('/projects/:projectId/secrets/pull', secretPullLimiter);
 app.use('/projects/:projectId/secrets/run', secretPullLimiter);
 
+// SEC-01: Apply rate limiting to rotation endpoints
+app.use('/projects/:projectId/secrets/:secretId/rotate', rotationRateLimiter);
+app.use('/projects/:projectId/secrets/:secretId/rollback', rotationRateLimiter);
+app.use('/projects/:projectId/secrets/rotate', rotationRateLimiter);
+
 // Apply the general limiter to all API routes
 app.use(apiLimiter);
 
@@ -176,6 +192,7 @@ app.use('/projects/:projectId/secret-requests', secretAccessRequestRoutes);
 app.use('/projects/:projectId/audit-logs', auditLogExportRoutes);
 app.use('/projects/:projectId/access-reviews', accessReviewRoutes);
 app.use('/session-logs', sessionLogsRoutes);
+app.use(rotationRoutes);
 
 // ── Global Error Handler ─────────────────────────────────────────────────────
 app.use((err: any, req: Request, res: Response, _next: any) => {

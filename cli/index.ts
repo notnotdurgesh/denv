@@ -3,6 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { spawn } from "child_process";
+import crypto from "crypto";
 import { Command } from "commander";
 import * as p from "@clack/prompts";
 import pc from "picocolors";
@@ -20,6 +21,8 @@ import {
   GLOBAL_CONFIG_DIR,
   getDefaultEnvironment,
   saveIdentity,
+  getSession,
+  getIdentity,
 } from "./src/utils/config";
 import { loadSecretCache, saveSecretCache, clearSecretCache } from "./src/utils/secretCache";
 import type { LinkedProject } from "./src/utils/config";
@@ -40,6 +43,12 @@ import {
   setSecretExpirationCommand,
   secretAccessLogsCommand,
 } from "./src/commands/secret";
+import {
+  rotateSecretCommand,
+  setRotationPolicyCommand,
+  rotationHistoryCommand,
+  rotationStatusCommand,
+} from "./src/commands/rotation";
 import {
   createProjectCommand,
   addMemberCommand,
@@ -1202,6 +1211,58 @@ secretCommand
     secretAccessLogsCommand(key, options);
   });
 
+secretCommand
+  .command("rotate <key>")
+  .description("Rotate a secret to a new version")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--value <value>", "New secret value (auto-generated if not provided)")
+  .option("--reason <reason>", "Rotation reason")
+  .option("--emergency", "Emergency rotation (bypasses approval requirements)")
+  .action((key, options) => {
+    rotateSecretCommand(key, options);
+  });
+
+secretCommand
+  .command("rotation-policy <key>")
+  .description("Configure automatic rotation policy for a secret")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)", "dev")
+  .option("--enable", "Enable automatic rotation")
+  .option("--disable", "Disable automatic rotation")
+  .option("--interval <days>", "Rotation interval in days", parseInt)
+  .option("--strategy <strategy>", "Secret generation strategy (random, lambda, webhook)")
+  .option("--max-versions <count>", "Maximum versions to retain", parseInt)
+  .option("--require-approval", "Require approval before rotation")
+  .option("--auto-cleanup", "Automatically delete old versions")
+  .action((key, options) => {
+    // Convert enable/disable flags
+    if (options.enable) options.enabled = true;
+    if (options.disable) options.enabled = false;
+    setRotationPolicyCommand(key, options);
+  });
+
+// ─── Rotation Commands ─────────────────────────────────────────────────────────────
+
+const rotationCommand = program
+  .command("rotation")
+  .description("Manage secret rotation");
+
+rotationCommand
+  .command("history")
+  .description("View rotation history for the project")
+  .option("-e, --env <env>", "Filter by environment")
+  .option("--secret <key>", "Filter by secret key")
+  .option("-n, --limit <number>", "Number of entries to show", parseInt, 20)
+  .action((options) => {
+    rotationHistoryCommand(options);
+  });
+
+rotationCommand
+  .command("status")
+  .description("Show rotation status for the project")
+  .action(() => {
+    rotationStatusCommand();
+  });
+
 // ─── Project Commands ─────────────────────────────────────────────────────────────
 
 const projectCommand = program
@@ -2018,6 +2079,485 @@ function detectShell(): string {
   if (shell.includes("bash")) return "bash";
   return "bash";
 }
+
+// ─── Doctor Command ───────────────────────────────────────────────────────────────
+
+program
+  .command("doctor")
+  .description("Diagnose DenV CLI and connectivity issues")
+  .option("--verbose", "Show detailed diagnostics")
+  .action(async (options) => {
+    p.intro(pc.bgCyan(pc.black(" denv doctor ")));
+
+    const checks: { name: string; status: "ok" | "warn" | "error"; message: string }[] = [];
+
+    // Check 1: Config directory exists and is secure
+    try {
+      ensureDirs();
+      const stats = fs.statSync(GLOBAL_CONFIG_DIR);
+      const mode = stats.mode & 0o777;
+      if (mode === 0o700) {
+        checks.push({ name: "Config directory", status: "ok", message: `${GLOBAL_CONFIG_DIR} exists with secure permissions` });
+      } else {
+        checks.push({ name: "Config directory", status: "warn", message: `${GLOBAL_CONFIG_DIR} exists but permissions are ${mode.toString(8)} (recommended: 700)` });
+      }
+    } catch (err: any) {
+      checks.push({ name: "Config directory", status: "error", message: `Failed to access: ${err.message}` });
+    }
+
+    // Check 2: Session exists and is valid
+    try {
+      getSession();
+      checks.push({ name: "Session", status: "ok", message: "Session token found and decrypted successfully" });
+    } catch (err: any) {
+      checks.push({ name: "Session", status: "error", message: `Not logged in: ${err.message}` });
+    }
+
+    // Check 3: Identity/private key exists
+    try {
+      const identity = getIdentity();
+      if (identity?.privateKey) {
+        checks.push({ name: "E2EE Identity", status: "ok", message: "Private key available for decryption" });
+      } else {
+        checks.push({ name: "E2EE Identity", status: "error", message: "Private key not found - may need to re-login" });
+      }
+    } catch (err: any) {
+      checks.push({ name: "E2EE Identity", status: "error", message: `Identity error: ${err.message}` });
+    }
+
+    // Check 4: API connectivity
+    try {
+      const me = await api.getMe();
+      checks.push({ name: "API Connectivity", status: "ok", message: `Authenticated as ${(me as any).user?.email}` });
+    } catch (err: any) {
+      checks.push({ name: "API Connectivity", status: "error", message: `Cannot reach API: ${err.message}` });
+    }
+
+    // Check 5: Project configuration
+    try {
+      const projectConfig = getProjectConfig();
+      if (projectConfig?.currentProjectId) {
+        const project = projectConfig.projects?.[projectConfig.currentProjectId];
+        checks.push({ name: "Project", status: "ok", message: `Linked to ${project?.name || projectConfig.currentProjectId}` });
+      } else {
+        checks.push({ name: "Project", status: "warn", message: "No project linked - run 'denv use <project-key>'" });
+      }
+    } catch (err: any) {
+      checks.push({ name: "Project", status: "warn", message: `Project config issue: ${err.message}` });
+    }
+
+    // Check 6: Offline cache
+    try {
+      const project = requireProjectConfig();
+      const offlineEnabled = getProjectOfflineEnabled(project);
+      if (offlineEnabled) {
+        checks.push({ name: "Offline Cache", status: "ok", message: "Enabled for current project" });
+      } else {
+        checks.push({ name: "Offline Cache", status: "warn", message: "Disabled - run 'denv context offline enable' to enable" });
+      }
+    } catch {
+      checks.push({ name: "Offline Cache", status: "warn", message: "Cannot check - no project linked" });
+    }
+
+    // Check 7: Default environment
+    const defaultEnv = getDefaultEnvironment();
+    if (defaultEnv) {
+      checks.push({ name: "Default Environment", status: "ok", message: `Set to: ${defaultEnv}` });
+    } else {
+      checks.push({ name: "Default Environment", status: "warn", message: "Not set - use --env or run 'denv init'" });
+    }
+
+    // Print results
+    console.log("\n" + pc.bold("Diagnostics Results:"));
+    console.log("─".repeat(60));
+
+    for (const check of checks) {
+      const icon = check.status === "ok" ? pc.green("✓") : check.status === "warn" ? pc.yellow("⚠") : pc.red("✗");
+      const statusColor = check.status === "ok" ? pc.green : check.status === "warn" ? pc.yellow : pc.red;
+      console.log(`${icon} ${pc.bold(check.name)}: ${statusColor(check.message)}`);
+    }
+
+    console.log("─".repeat(60));
+
+    const errors = checks.filter(c => c.status === "error").length;
+    const warnings = checks.filter(c => c.status === "warn").length;
+
+    if (errors === 0 && warnings === 0) {
+      p.outro(pc.green("All checks passed! DenV is ready to use."));
+    } else if (errors === 0) {
+      p.outro(pc.yellow(`${warnings} warning(s) found. DenV should work but consider addressing warnings.`));
+    } else {
+      p.outro(pc.red(`${errors} error(s) and ${warnings} warning(s) found. Please fix errors before using DenV.`));
+      process.exit(1);
+    }
+  });
+
+// ─── Config Command ───────────────────────────────────────────────────────────────
+
+const configCommand = program
+  .command("config")
+  .description("Manage DenV CLI configuration");
+
+configCommand
+  .command("set <key> <value>")
+  .description("Set a configuration value")
+  .action((key, value) => {
+    const validKeys = ["defaultEnvironment", "editor", "autoUpdate", "theme"];
+    if (!validKeys.includes(key)) {
+      printError(`Invalid config key: ${key}`, `Valid keys: ${validKeys.join(", ")}`);
+      process.exit(1);
+    }
+
+    const configPath = path.join(GLOBAL_CONFIG_DIR, "settings.json");
+    let config: Record<string, string> = {};
+    if (fs.existsSync(configPath)) {
+      config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    }
+
+    config[key] = value;
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+    printSuccess(`Set ${key} = ${value}`);
+  });
+
+configCommand
+  .command("get <key>")
+  .description("Get a configuration value")
+  .action((key) => {
+    const configPath = path.join(GLOBAL_CONFIG_DIR, "settings.json");
+    if (!fs.existsSync(configPath)) {
+      console.log("No custom configuration set.");
+      return;
+    }
+    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    if (config[key]) {
+      console.log(config[key]);
+    } else {
+      console.log(`No value set for ${key}`);
+    }
+  });
+
+configCommand
+  .command("list")
+  .description("List all configuration values")
+  .action(() => {
+    const configPath = path.join(GLOBAL_CONFIG_DIR, "settings.json");
+    const projectConfig = getProjectConfig();
+
+    console.log(pc.bold("\nGlobal Settings:"));
+    if (fs.existsSync(configPath)) {
+      const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      for (const [k, v] of Object.entries(config)) {
+        console.log(`  ${k} = ${v}`);
+      }
+    } else {
+      console.log("  (none set)");
+    }
+
+    console.log(pc.bold("\nWorkspace Settings:"));
+    if (projectConfig) {
+      console.log(`  defaultEnvironment = ${projectConfig.defaultEnvironment || "(not set)"}`);
+      console.log(`  currentProjectId = ${projectConfig.currentProjectId || "(not set)"}`);
+      if (projectConfig.projects) {
+        console.log(`  linkedProjects = ${Object.keys(projectConfig.projects).length}`);
+      }
+    } else {
+      console.log("  (no workspace config)");
+    }
+  });
+
+// ─── Diff Command ─────────────────────────────────────────────────────────────────
+
+program
+  .command("diff")
+  .description("Compare local .env with remote secrets")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)")
+  .option("-f, --file <file>", "Local env file", ".env")
+  .option("--missing-only", "Only show keys missing from DenV")
+  .option("--extra-only", "Only show keys only in local file")
+  .option("--format <format>", "Output format (table, json)", "table")
+  .action(async (options) => {
+    const environment = resolveEnvironment(options.env);
+    const project = await resolveSelectedProject(options.project);
+
+    // Load local env file
+    let localSecrets: Record<string, string> = {};
+    if (fs.existsSync(options.file)) {
+      const content = fs.readFileSync(options.file, "utf8");
+      for (const line of content.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const match = trimmed.match(/^([^=]+)=(.*)$/);
+        if (!match || !match[1] || match[2] === undefined) continue;
+        localSecrets[match[1].trim()] = match[2].trim().replace(/^["']|["']$/g, "");
+      }
+    } else {
+      printError(`Local file not found: ${options.file}`);
+      process.exit(1);
+    }
+
+    // Fetch remote secrets
+    try {
+      const remoteData = await api.pullSecrets(project.projectId, environment, {}) as { secrets: Record<string, any> };
+      const remoteSecrets: Record<string, string> = {};
+      for (const [k, v] of Object.entries(remoteData.secrets || {})) {
+        remoteSecrets[k] = typeof v === "string" ? v : "[E2EE encrypted]";
+      }
+
+      const localOnly = Object.keys(localSecrets).filter(k => !(k in remoteSecrets));
+      const remoteOnly = Object.keys(remoteSecrets).filter(k => !(k in remoteSecrets));
+      const different: { key: string; local: string; remote: string }[] = [];
+
+      for (const [k, localVal] of Object.entries(localSecrets)) {
+        if (k in remoteSecrets && remoteSecrets[k] !== localVal) {
+          different.push({ key: k, local: localVal, remote: remoteSecrets[k] || '' });
+        }
+      }
+
+      if (options.format === "json") {
+        console.log(JSON.stringify({ localOnly, remoteOnly, different }, null, 2));
+        return;
+      }
+
+      console.log(pc.bold(`\nComparing ${options.file} with DenV (${environment}):\n`));
+
+      if (!options.extraOnly && remoteOnly.length > 0) {
+        console.log(pc.yellow(`📥 Missing from local file (${remoteOnly.length}):`));
+        for (const key of remoteOnly) {
+          console.log(`  + ${key}`);
+        }
+        console.log();
+      }
+
+      if (!options.missingOnly && localOnly.length > 0) {
+        console.log(pc.cyan(`📤 Only in local file (${localOnly.length}):`));
+        for (const key of localOnly) {
+          console.log(`  - ${key}`);
+        }
+        console.log();
+      }
+
+      if (!options.missingOnly && !options.extraOnly && different.length > 0) {
+        console.log(pc.magenta(`🔀 Different values (${different.length}):`));
+        for (const { key } of different) {
+          console.log(`  ~ ${key}`);
+        }
+        console.log();
+      }
+
+      if (localOnly.length === 0 && remoteOnly.length === 0 && different.length === 0) {
+        printSuccess("Local file is in sync with DenV!");
+      } else {
+        console.log(pc.yellow(`\nRun 'denv push ${options.file}' to upload local secrets`));
+        console.log(pc.yellow(`Run 'denv pull --env ${environment}' to download remote secrets`));
+      }
+    } catch (err: any) {
+      printError(`Failed to fetch remote secrets: ${err.message}`);
+    }
+  });
+
+// ─── Export/Import Commands ─────────────────────────────────────────────────────
+
+program
+  .command("export")
+  .description("Export secrets to a file")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)")
+  .option("-o, --output <file>", "Output file")
+  .option("--format <format>", "Export format (json, env, encrypted)", "json")
+  .action(async (options) => {
+    const environment = resolveEnvironment(options.env);
+    const project = await resolveSelectedProject(options.project);
+
+    try {
+      const data = await api.pullSecrets(project.projectId, environment, {}) as { secrets: Record<string, any> };
+
+      let output: string;
+      if (options.format === "json") {
+        output = JSON.stringify(data.secrets, null, 2);
+      } else if (options.format === "env") {
+        output = Object.entries(data.secrets)
+          .map(([k, v]) => `${k}=${typeof v === "string" ? v : "[encrypted]"}`)
+          .join("\n");
+      } else if (options.format === "encrypted") {
+        // Simple encryption with project-based key (for portability)
+        const { encryptSymmetric } = await import("./src/utils/crypto");
+        const exportKey = crypto.randomBytes(32).toString("hex");
+        const encrypted = encryptSymmetric(JSON.stringify(data.secrets), exportKey);
+        output = JSON.stringify({ ...encrypted, exportKeyHint: exportKey.slice(0, 8) + "..." });
+        console.log(pc.yellow("⚠️  Export key (save this for import):"), exportKey);
+      } else {
+        printError(`Unknown format: ${options.format}`);
+        process.exit(1);
+      }
+
+      if (options.output) {
+        fs.writeFileSync(options.output, output);
+        printSuccess(`Exported ${Object.keys(data.secrets).length} secrets to ${options.output}`);
+      } else {
+        console.log(output);
+      }
+    } catch (err: any) {
+      printError(`Export failed: ${err.message}`);
+    }
+  });
+
+program
+  .command("import <file>")
+  .description("Import secrets from a file")
+  .option("-e, --env <env>", "Environment (dev, staging, prod)")
+  .option("--format <format>", "Import format (auto, json, env)", "auto")
+  .option("--dry-run", "Show what would be imported without making changes")
+  .action(async (file, options) => {
+    const environment = resolveEnvironment(options.env);
+    const project = await resolveSelectedProject(options.project);
+
+    if (!fs.existsSync(file)) {
+      printError(`File not found: ${file}`);
+      process.exit(1);
+    }
+
+    try {
+      const content = fs.readFileSync(file, "utf8");
+      let secrets: Record<string, string> = {};
+
+      // Auto-detect format
+      let format = options.format;
+      if (format === "auto") {
+        if (content.trim().startsWith("{")) {
+          format = "json";
+        } else {
+          format = "env";
+        }
+      }
+
+      if (format === "json") {
+        secrets = JSON.parse(content);
+      } else if (format === "env") {
+        for (const line of content.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#")) continue;
+          const match = trimmed.match(/^([^=]+)=(.*)$/);
+          if (!match || !match[1] || match[2] === undefined) continue;
+          secrets[match[1].trim()] = match[2].trim().replace(/^["']|["']$/g, "");
+        }
+      } else {
+        printError(`Unknown format: ${format}`);
+        process.exit(1);
+      }
+
+      if (options.dryRun) {
+        console.log(pc.bold("Would import the following secrets:"));
+        for (const [k, v] of Object.entries(secrets)) {
+          console.log(`  ${k}=${v.slice(0, 3)}...`);
+        }
+        return;
+      }
+
+      // Push to DenV
+      const { encryptSymmetric, encryptAsymmetric } = await import("./src/utils/crypto");
+      const { apiFetch } = await import("./src/utils/api");
+
+      const [projectData, meData] = await Promise.all([
+        apiFetch<{ members: Array<{ id: string; publicKey: string }> }>(`/projects/${project.projectId}/members`),
+        apiFetch<{ user: { id: string } }>("/auth/me"),
+      ]);
+
+      const members = projectData.members || [];
+      const encryptedSecrets = await Promise.all(
+        Object.entries(secrets).map(async ([key, value]) => {
+          const secretKey = crypto.randomBytes(32).toString("hex");
+          const encryptedValue = encryptSymmetric(value, secretKey);
+          const secretKeyGrants = members
+            .filter((m) => m.publicKey)
+            .map((m) => ({
+              userId: m.id,
+              encryptedSecretKey: encryptAsymmetric(secretKey, m.publicKey),
+              canRead: true,
+              canWrite: true,
+            }));
+          return { key, encryptedValue, secretKeyGrants, type: "env" };
+        })
+      );
+
+      await api.bulkUpsertSecrets(project.projectId, {
+        environment,
+        secrets: encryptedSecrets,
+        isPersonal: false,
+      });
+
+      printSuccess(`Imported ${encryptedSecrets.length} secrets to ${environment}`);
+    } catch (err: any) {
+      printError(`Import failed: ${err.message}`);
+    }
+  });
+
+// ─── Me Command ───────────────────────────────────────────────────────────────────
+
+program
+  .command("me")
+  .description("Display and manage your user profile")
+  .option("--format <format>", "Output format (table, json)", "table")
+  .action(async (options) => {
+    try {
+      const data = (await api.getMe()) as any;
+      const user = data.user;
+
+      if (options.format === "json") {
+        console.log(JSON.stringify(user, null, 2));
+        return;
+      }
+
+      console.log(pc.bold("\n👤 User Profile\n"));
+      console.log(`  Name:        ${user.name}`);
+      console.log(`  Email:       ${user.email}`);
+      console.log(`  Role:        ${user.isAdmin ? "Platform Administrator" : "User"}`);
+      console.log(`  MFA Enabled: ${user.mfaEnabled ? pc.green("✓ Yes") : pc.yellow("✗ No")}`);
+      console.log(`  Public Key:  ${user.publicKey ? user.publicKey.slice(0, 30) + "..." : pc.red("Missing")}`);
+      console.log(`  Created:     ${new Date(user.createdAt).toLocaleDateString()}`);
+      console.log(`  User ID:     ${user.id}`);
+
+      console.log(pc.bold("\n💡 Quick Actions:"));
+      console.log("  denv me sessions    - List active sessions");
+      console.log("  denv config list    - View CLI configuration");
+    } catch (err: any) {
+      printError(`Failed to get profile: ${err.message}`);
+    }
+  });
+
+// ─── Web Command ──────────────────────────────────────────────────────────────────
+
+program
+  .command("web")
+  .description("Open the DenV web dashboard in your browser")
+  .option("--path <path>", "Specific path to open (dashboard, project, audit, settings)")
+  .action((options) => {
+    const baseUrl = process.env.DENV_WEB_URL || "https://denv.durgeshwant.com";
+    let url = baseUrl;
+
+    const project = getProjectConfig();
+    const currentProject = project?.currentProjectId ? project.projects?.[project.currentProjectId] : null;
+
+    switch (options.path) {
+      case "dashboard":
+        url = `${baseUrl}/dashboard`;
+        break;
+      case "project":
+        url = currentProject ? `${baseUrl}/projects/${currentProject.projectId}` : `${baseUrl}/dashboard`;
+        break;
+      case "audit":
+        url = `${baseUrl}/audit-logs`;
+        break;
+      case "settings":
+        url = `${baseUrl}/settings`;
+        break;
+    }
+
+    const { spawn } = require("child_process");
+    const platform = process.platform;
+    const cmd = platform === "darwin" ? "open" : platform === "win32" ? "start" : "xdg-open";
+
+    console.log(`Opening ${url}...`);
+    spawn(cmd, [url], { detached: true, stdio: "ignore" }).unref();
+  });
 
 if (!process.argv.slice(2).length) {
   program.outputHelp();

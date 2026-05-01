@@ -41,3 +41,5 @@ coverage/
 
 todo.md
 understand.md
+dev.ps1
+deploy.ps1

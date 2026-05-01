@@ -306,7 +306,7 @@ describe('Pagination Tests', () => {
     it('should list organizations with pagination', async () => {
       const orgInserts = Array(20).fill(null).map((_, i) =>
         query(
-          `INSERT INTO organizations (name, owner_id) VALUES ($1, $2)`,
+          `INSERT INTO organizations (name, created_by) VALUES ($1, $2)`,
           [`Pagination Org ${i}`, owner.id]
         )
       );

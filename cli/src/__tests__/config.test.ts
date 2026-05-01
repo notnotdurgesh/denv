@@ -192,7 +192,7 @@ describe("Config Utilities", () => {
       };
 
       expect(updated.currentProjectId).toBe("new-project-456");
-      expect(updated.projects["new-project-456"]).toBeDefined();
+      expect((updated.projects as any)["new-project-456"]).toBeDefined();
     });
 
     test("should set current project", () => {
@@ -221,7 +221,7 @@ describe("Config Utilities", () => {
       };
 
       const targetProjectId = "non-existent";
-      const projectExists = config.projects[targetProjectId] !== undefined;
+      const projectExists = (config.projects as any)[targetProjectId] !== undefined;
 
       expect(projectExists).toBe(false);
     });
@@ -277,7 +277,7 @@ describe("Config Utilities", () => {
         projects: {},
       };
 
-      const hasCurrentProject = config.currentProjectId !== undefined;
+      const hasCurrentProject = (config as any).currentProjectId !== undefined;
       expect(hasCurrentProject).toBe(false);
     });
 
@@ -289,7 +289,7 @@ describe("Config Utilities", () => {
         },
       };
 
-      const projectExists = config.projects[config.currentProjectId] !== undefined;
+      const projectExists = (config.projects as any)[(config as any).currentProjectId] !== undefined;
       expect(projectExists).toBe(false);
     });
 
@@ -305,7 +305,7 @@ describe("Config Utilities", () => {
         },
       };
 
-      const project = config.projects[config.currentProjectId];
+      const project = (config.projects as any)[(config as any).currentProjectId];
       expect(project).toBeDefined();
       expect(project.projectId).toBe("project-1");
     });
@@ -431,8 +431,8 @@ describe("Config Utilities", () => {
       };
 
       expect(minimalProject.projectId).toBeDefined();
-      expect(minimalProject.projectKey).toBeUndefined();
-      expect(minimalProject.name).toBeUndefined();
+      expect((minimalProject as any).projectKey).toBeUndefined();
+      expect((minimalProject as any).name).toBeUndefined();
     });
   });
 
@@ -452,8 +452,8 @@ describe("Config Utilities", () => {
     test("should allow empty config", () => {
       const config = {};
 
-      expect(config.currentProjectId).toBeUndefined();
-      expect(config.defaultEnvironment).toBeUndefined();
+      expect((config as any).currentProjectId).toBeUndefined();
+      expect((config as any).defaultEnvironment).toBeUndefined();
     });
   });
 

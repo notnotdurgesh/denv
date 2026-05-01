@@ -291,6 +291,57 @@ export const api = {
     request("POST", `/session-logs/${sessionId}/terminate`),
   listMySessions: () => request("GET", "/session-logs/my-sessions"),
 
+  // User Profile & Settings
+  updateProfile: (body: { name?: string; email?: string }) =>
+    request("PUT", "/auth/profile", body),
+  deleteAccount: () =>
+    request("DELETE", "/auth/account"),
+  getMySessions: () =>
+    request("GET", "/session-logs/my-sessions"),
+
+  // Org Management (Team Settings)
+  updateOrg: (id: string, body: { name?: string; settings?: any }) =>
+    request("PUT", `/orgs/${id}`, body),
+  getOrgMembers: (id: string) =>
+    request("GET", `/orgs/${id}/members`),
+  inviteOrgMember: (id: string, body: { email: string; role?: string }) =>
+    request("POST", `/orgs/${id}/invite`, body),
+
+  // Secret Rotation
+  listRotationPolicies: (projectId: string) =>
+    request("GET", `/projects/${projectId}/rotation-policies`),
+  createRotationPolicy: (projectId: string, data: any) =>
+    request("POST", `/projects/${projectId}/rotation-policies`, data),
+  updateRotationPolicy: (projectId: string, policyId: string, data: any) =>
+    request("PATCH", `/projects/${projectId}/rotation-policies/${policyId}`, data),
+  deleteRotationPolicy: (projectId: string, policyId: string) =>
+    request("DELETE", `/projects/${projectId}/rotation-policies/${policyId}`),
+  rotateSecret: (projectId: string, secretId: string, data?: { value?: string; reason?: string; emergency?: boolean }) =>
+    request("POST", `/projects/${projectId}/secrets/${secretId}/rotate`, data),
+  listRotationHistory: (projectId: string, options: { secretId?: string; limit?: number; offset?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (options.secretId) params.set('secretId', options.secretId);
+    if (options.limit) params.set('limit', String(options.limit));
+    if (options.offset) params.set('offset', String(options.offset));
+    return request("GET", `/projects/${projectId}/rotation-history?${params.toString()}`);
+  },
+  listRotationWebhooks: (projectId: string) =>
+    request("GET", `/projects/${projectId}/rotation-webhooks`),
+  createRotationWebhook: (projectId: string, data: any) =>
+    request("POST", `/projects/${projectId}/rotation-webhooks`, data),
+  deleteRotationWebhook: (projectId: string, webhookId: string) =>
+    request("DELETE", `/projects/${projectId}/rotation-webhooks/${webhookId}`),
+  listRotationApprovals: (projectId: string) =>
+    request("GET", `/projects/${projectId}/rotation-approvals`),
+  approveRotation: (projectId: string, approvalId: string, comments?: string) =>
+    request("POST", `/projects/${projectId}/rotation-approvals/${approvalId}/approve`, { comments }),
+  rejectRotation: (projectId: string, approvalId: string, reason: string) =>
+    request("POST", `/projects/${projectId}/rotation-approvals/${approvalId}/reject`, { reason }),
+  getRotationStatus: (projectId: string) =>
+    request("GET", `/projects/${projectId}/rotation-status`),
+  bulkRotateSecrets: (projectId: string, data: { secretIds: string[]; reason?: string }) =>
+    request("POST", `/projects/${projectId}/secrets/rotate`, data),
+
   // Custom request
   request: (method: string, path: string, body?: any) => request(method, path, body),
 };

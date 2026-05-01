@@ -6,14 +6,14 @@ import crypto from 'crypto';
 export const testDbConfig = {
   host: process.env.TEST_DB_HOST || 'localhost',
   port: parseInt(process.env.TEST_DB_PORT || '5432'),
-  database: process.env.TEST_DB_NAME || 'denv_test',
-  user: process.env.TEST_DB_USER || 'postgres',
-  password: process.env.TEST_DB_PASSWORD || 'postgres',
+  database: process.env.TEST_DB_NAME || 'denv',
+  user: process.env.TEST_DB_USER || 'denv',
+  password: process.env.TEST_DB_PASSWORD || 'REDACTED_DB_PASSWORD',
 };
 
 // Test Redis configuration
 export const testRedisConfig = {
-  url: process.env.TEST_REDIS_URL || 'redis://localhost:6379',
+  url: process.env.TEST_REDIS_URL || 'redis://:REDACTED_REDIS_PASSWORD@localhost:6379',
 };
 
 let testPool: Pool | null = null;
@@ -43,16 +43,16 @@ export async function cleanupTestDb() {
   // Delete in correct order to respect foreign key constraints
   await pool.query('DELETE FROM secret_access_logs');
   await pool.query('DELETE FROM secret_versions');
-  await pool.query('DELETE FROM secret_key_grants');
+  // await pool.query('DELETE FROM secret_key_grants');
   await pool.query('DELETE FROM secrets');
   await pool.query('DELETE FROM secret_templates');
   await pool.query('DELETE FROM secret_access_requests');
   await pool.query('DELETE FROM user_sessions');
-  await pool.query('DELETE FROM session_logs');
+  // await pool.query('DELETE FROM session_logs');
   await pool.query('DELETE FROM email_logs');
   await pool.query('DELETE FROM audit_logs');
   await pool.query('DELETE FROM webhooks');
-  await pool.query('DELETE FROM ip_allowlist');
+  // await pool.query('DELETE FROM ip_allowlist');
   await pool.query('DELETE FROM access_presets');
   await pool.query('DELETE FROM project_members');
   await pool.query('DELETE FROM projects');
@@ -143,32 +143,32 @@ export async function createTestUser(overrides: Partial<TestUser> = {}): Promise
 export interface TestOrganization {
   id: string;
   name: string;
-  ownerId: string;
+  createdById: string;
 }
 
-export async function createTestOrganization(ownerId: string, name?: string): Promise<TestOrganization> {
+export async function createTestOrganization(createdById: string, name?: string): Promise<TestOrganization> {
   const pool = await initTestDb();
   
   const orgName = name || `Test Org ${crypto.randomBytes(4).toString('hex')}`;
   
   const result = await pool.query(
-    `INSERT INTO organizations (name, owner_id)
+    `INSERT INTO organizations (name, created_by)
      VALUES ($1, $2)
-     RETURNING id, name, owner_id`,
-    [orgName, ownerId]
+     RETURNING id, name, created_by`,
+    [orgName, createdById]
   );
   
   // Add owner as member
   await pool.query(
     `INSERT INTO organization_members (org_id, user_id, role)
      VALUES ($1, $2, 'owner')`,
-    [result.rows[0].id, ownerId]
+    [result.rows[0].id, createdById]
   );
   
   return {
     id: result.rows[0].id,
     name: result.rows[0].name,
-    ownerId: result.rows[0].owner_id,
+    createdById: result.rows[0].created_by,
   };
 }
 

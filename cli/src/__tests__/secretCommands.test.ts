@@ -39,10 +39,10 @@ describe("Secret Commands", () => {
       const grants = buildSecretKeyGrants(members, secretKey);
 
       expect(grants.length).toBe(2);
-      expect(grants[0].canRead).toBe(true);
-      expect(grants[0].canWrite).toBe(true);
-      expect(grants[1].canRead).toBe(true);
-      expect(grants[1].canWrite).toBe(true);
+      expect(grants[0]!.canRead).toBe(true);
+      expect(grants[0]!.canWrite).toBe(true);
+      expect(grants[1]!.canRead).toBe(true);
+      expect(grants[1]!.canWrite).toBe(true);
     });
 
     test("should restrict read access to specified users", () => {
@@ -73,8 +73,8 @@ describe("Secret Commands", () => {
       const grants = buildSecretKeyGrants(members, secretKey, null, writeUsers);
 
       expect(grants.length).toBe(1);
-      expect(grants[0].userId).toBe("user-1");
-      expect(grants[0].canWrite).toBe(true);
+      expect(grants[0]!.userId).toBe("user-1");
+      expect(grants[0]!.canWrite).toBe(true);
     });
 
     test("should grant read to write users automatically", () => {
@@ -86,8 +86,8 @@ describe("Secret Commands", () => {
 
       const grants = buildSecretKeyGrants(members, secretKey, null, writeUsers);
 
-      expect(grants[0].canRead).toBe(true);
-      expect(grants[0].canWrite).toBe(true);
+      expect(grants[0]!.canRead).toBe(true);
+      expect(grants[0]!.canWrite).toBe(true);
     });
 
     test("should handle empty members list", () => {

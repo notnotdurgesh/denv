@@ -24,6 +24,8 @@ import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useOrg } from '../context/OrgContext';
 import { Pagination, usePagination } from '../components/Pagination';
+import CliSetupTab from '../components/CliSetupTab';
+import SecretRotationPanel from '../components/SecretRotationPanel';
 
 export default function ProjectDetailPage() {
   const { id } = useParams();
@@ -47,7 +49,7 @@ export default function ProjectDetailPage() {
   const [secretsCursor, setSecretsCursor] = useState<string | null>(null);
   const [secretsHasMore, setSecretsHasMore] = useState(false);
   const [secretsLoadingMore, setSecretsLoadingMore] = useState(false);
-  const [secretsLimit, setSecretsLimit] = useState(50);
+  const [secretsLimit] = useState(50);
   
   // Pagination for audit logs
   const { page: auditPage, pageSize: auditPageSize, setPage: setAuditPage, setPageSize: setAuditPageSize, reset: resetAuditPage } = usePagination({ initialPageSize: 50 });
@@ -946,12 +948,14 @@ export default function ProjectDetailPage() {
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="h-auto justify-start gap-2 rounded-xl border border-border bg-muted/10 p-1 mb-2 flex flex-wrap">
           <TabsTrigger value="secrets" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Secrets</TabsTrigger>
+          <TabsTrigger value="rotation" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Rotation</TabsTrigger>
           <TabsTrigger value="audit" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Audit Logs</TabsTrigger>
           <TabsTrigger value="team" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Team</TabsTrigger>
           <TabsTrigger value="ip-allowlist" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">IP Allowlist</TabsTrigger>
           <TabsTrigger value="access-requests" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Access Requests</TabsTrigger>
           <TabsTrigger value="templates" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Templates</TabsTrigger>
           <TabsTrigger value="access-reviews" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">Access Reviews</TabsTrigger>
+          <TabsTrigger value="cli-setup" className="rounded-lg px-6 py-2.5 font-bold text-sm uppercase tracking-widest">CLI Setup</TabsTrigger>
         </TabsList>
       </Tabs>
 
@@ -1190,6 +1194,8 @@ export default function ProjectDetailPage() {
         )}
       </Card>
         </div>
+      ) : activeTab === 'rotation' ? (
+        <SecretRotationPanel projectId={id || ''} />
       ) : activeTab === 'audit' ? (
         <div className="space-y-6">
            <Card className="rounded-xl bg-card border-border shadow-sm overflow-hidden p-6 relative">
@@ -1518,6 +1524,8 @@ export default function ProjectDetailPage() {
             )}
           </Card>
         </div>
+      ) : activeTab === 'cli-setup' ? (
+        <CliSetupTab project={project} projectId={id || ''} />
       ) : (
          <div className="space-y-6">
           <Card className="overflow-hidden rounded-xl border-border bg-card p-6 shadow-sm md:p-8">

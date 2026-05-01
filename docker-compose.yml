@@ -4,15 +4,15 @@ services:
     container_name: denv-db
     restart: always
     environment:
-      POSTGRES_USER: ${DB_USER:-denv}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-REDACTED_DB_PASSWORD}
-      POSTGRES_DB: ${DB_NAME:-denv}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
     ports:
       - "5432:5432"
     volumes:
       - denv_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-denv} -d ${DB_NAME:-denv}"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -22,13 +22,13 @@ services:
     image: redis:7-alpine
     container_name: denv-redis
     restart: always
-    command: redis-server --requirepass REDACTED_REDIS_PASSWORD
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]
     ports:
       - "6379:6379"
     volumes:
       - denv_redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "REDACTED_REDIS_PASSWORD", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -41,23 +41,23 @@ services:
     container_name: denv-server
     restart: always
     ports:
-      - "2809:2809"
+      - "${PORT}:${PORT}"
     environment:
-      PORT: 2809
-      DATABASE_URL: postgresql://${DB_USER:-denv}:${DB_PASSWORD:-REDACTED_DB_PASSWORD}@denv-db:5432/${DB_NAME:-denv}
-      SESSION_REDIS_URL: redis://:REDACTED_REDIS_PASSWORD@denv-redis:6379
-      SERVER_SECRET: ${SERVER_SECRET:-REDACTED_SERVER_SECRET}
-      DENV_SERVER_KEY: ${DENV_SERVER_KEY:-REDACTED_SERVER_KEY}
-      CORS_ORIGIN: http://localhost:5173
-      NODE_ENV: production
-      COOKIE_SECURE: false
-      PUBLIC_REGISTRATION_ENABLED: true
-      LOG_LEVEL: debug
-      SMTP_HOST: smtp.gmail.com
-      SMTP_PORT: 587
-      SMTP_USER: durgeshwantreddy@gmail.com
-      SMTP_PASS: REDACTED_SMTP_PASSWORD
-      SMTP_FROM: durgeshwantreddy@gmail.com
+      PORT: ${PORT}
+      DATABASE_URL: "postgresql://${DB_USER}:${DB_PASSWORD}@denv-db:5432/${DB_NAME}"
+      SESSION_REDIS_URL: "redis://:${REDIS_PASSWORD}@denv-redis:6379"
+      SERVER_SECRET: ${SERVER_SECRET}
+      DENV_SERVER_KEY: ${DENV_SERVER_KEY}
+      CORS_ORIGIN: ${CORS_ORIGIN}
+      NODE_ENV: ${NODE_ENV}
+      COOKIE_SECURE: ${COOKIE_SECURE}
+      PUBLIC_REGISTRATION_ENABLED: ${PUBLIC_REGISTRATION_ENABLED}
+      LOG_LEVEL: ${LOG_LEVEL}
+      SMTP_HOST: ${SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT}
+      SMTP_USER: ${SMTP_USER}
+      SMTP_PASS: ${SMTP_PASS}
+      SMTP_FROM: ${SMTP_FROM}
     depends_on:
       - denv-db
       - denv-redis
@@ -71,7 +71,7 @@ services:
     ports:
       - "8080:80"
     environment:
-      VITE_DENV_SERVER_URL: http://localhost:2809
+      VITE_DENV_SERVER_URL: ${VITE_DENV_SERVER_URL}
     depends_on:
       - denv-server
 
